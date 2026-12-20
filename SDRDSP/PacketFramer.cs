@@ -96,19 +96,49 @@ public static class PacketFramer
             return new FrameResult(preLen, inverted, syncBytes, pktLen, [], [], false, rawAfter.AsSpan(0, Math.Min(16, rawAfter.Length)).ToArray());
         }
 
-        byte[] invBits = new byte[bits.Length];
-        for (int i = 0; i < bits.Length; i++)
-            invBits[i] = (byte)(1 - bits[i]);
+        bool MatchesSyncAt(byte[] bitArr, int pos)
+        {
+            for (int i = 0; i < expectedSync.Length; i++)
+            {
+                int val = 0;
+                int baseIdx = pos + i * 8;
+                for (int k = 0; k < 8; k++)
+                    val = (val << 1) | (bitArr[baseIdx + k] & 1);
+                if (val != expectedSync[i])
+                    return false;
+            }
+            return true;
+        }
 
+        // Prefer a CRC-valid sync match; lazily allocate inverted bits only if needed.
+        FrameResult? firstSyncMatch = null;
         for (int inv = 0; inv < 2; inv++)
         {
-            byte[] arr = inv == 0 ? bits : invBits;
+            byte[] arr = bits;
+            if (inv == 1)
+            {
+                if (firstSyncMatch is not null)
+                    break;
+                arr = new byte[bits.Length];
+                for (int i = 0; i < bits.Length; i++)
+                    arr[i] = (byte)(1 - bits[i]);
+            }
+
             for (int pos = searchStart; pos <= searchEnd; pos++)
             {
-                if (BitsToBytes(arr, pos, syncLenBits).AsSpan().SequenceEqual(expectedSync))
-                    return ExtractAt(pos, arr, inv == 1);
+                if (!MatchesSyncAt(arr, pos))
+                    continue;
+                var candidate = ExtractAt(pos, arr, inv == 1);
+                if (candidate is null)
+                    continue;
+                if (candidate.CrcOk)
+                    return candidate;
+                firstSyncMatch ??= candidate;
             }
         }
+
+        if (firstSyncMatch is not null)
+            return firstSyncMatch;
 
         // Do not filter on sync word: record whatever follows the preamble.
         return ExtractAt(preEnd, bits, false);

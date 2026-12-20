@@ -75,7 +75,7 @@ public static class BurstSegmenter
                     {
                         int ps = Math.Max(0, start - padSamples);
                         int pe = Math.Min(n, k + padSamples);
-                        bursts.Add(new BurstSegment(ps, pe, peak, (float)(peak - noiseFloorDb)));
+                        AddOrMergeBurst(bursts, new BurstSegment(ps, pe, peak, (float)(peak - noiseFloorDb)));
                     }
                 }
             }
@@ -84,9 +84,25 @@ public static class BurstSegmenter
         if (inBurst && n - start >= minSamples)
         {
             int ps = Math.Max(0, start - padSamples);
-            bursts.Add(new BurstSegment(ps, n, peak, (float)(peak - noiseFloorDb)));
+            AddOrMergeBurst(bursts, new BurstSegment(ps, n, peak, (float)(peak - noiseFloorDb)));
         }
 
         return (bursts, noiseFloorDb);
+    }
+
+    private static void AddOrMergeBurst(List<BurstSegment> bursts, BurstSegment next)
+    {
+        if (bursts.Count > 0 && next.Start <= bursts[^1].End)
+        {
+            var prev = bursts[^1];
+            bursts[^1] = new BurstSegment(
+                prev.Start,
+                Math.Max(prev.End, next.End),
+                Math.Max(prev.PeakDb, next.PeakDb),
+                Math.Max(prev.SnrDb, next.SnrDb));
+            return;
+        }
+
+        bursts.Add(next);
     }
 }

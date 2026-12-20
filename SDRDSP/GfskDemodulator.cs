@@ -28,12 +28,16 @@ public static class GfskDemodulator
         return fm;
     }
 
-    /// <summary>Removes carrier frequency offset in-place using the 5th/95th percentile tone midpoint, returning the offset in Hz.</summary>
+    /// <summary>Removes carrier frequency offset in-place using the 5th/95th percentile tone midpoint (trimming outer edge padding when possible), returning the offset in Hz.</summary>
     public static double CenterCfo(float[] fm, double deviationHz)
     {
-        // Midpoint between the two FSK tones (robust against asymmetric bit distributions)
-        float loTone = Percentile(fm, 0.05);
-        float hiTone = Percentile(fm, 0.95);
+        // Exclude outer ~8% on each end so noise inside pre/post burst padding doesn't bias the tone estimate.
+        int trim = fm.Length >= 64 ? fm.Length / 12 : 0;
+        int coreLen = fm.Length - 2 * trim;
+        float[] core = trim > 0 ? fm.AsSpan(trim, coreLen).ToArray() : (float[])fm.Clone();
+        Array.Sort(core);
+        float loTone = PercentileSorted(core, 0.05);
+        float hiTone = PercentileSorted(core, 0.95);
         float fmCenter = 0.5f * (loTone + hiTone);
         for (int k = 0; k < fm.Length; k++)
             fm[k] -= fmCenter;
@@ -95,11 +99,16 @@ public static class GfskDemodulator
             return 0f;
         float[] copy = (float[])data.Clone();
         Array.Sort(copy);
-        double rank = Math.Clamp(p, 0.0, 1.0) * (copy.Length - 1);
+        return PercentileSorted(copy, p);
+    }
+
+    private static float PercentileSorted(float[] sorted, double p)
+    {
+        double rank = Math.Clamp(p, 0.0, 1.0) * (sorted.Length - 1);
         int lo = (int)Math.Floor(rank);
-        int hi = Math.Min(copy.Length - 1, lo + 1);
+        int hi = Math.Min(sorted.Length - 1, lo + 1);
         float frac = (float)(rank - lo);
-        return copy[lo] + frac * (copy[hi] - copy[lo]);
+        return sorted[lo] + frac * (sorted[hi] - sorted[lo]);
     }
 
     private static float InterpolateLinear(float[] x, double pos)

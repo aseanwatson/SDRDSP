@@ -145,6 +145,91 @@ public sealed class DecoderPipelineTests
         Assert.False(unknown.IsRepeater);
     }
 
+    [Fact]
+    public void BurstSegmenter_MergesOverlappingPaddedBursts()
+    {
+        const double fs = 100_000.0;
+        int n = 4000;
+        float[] iArr = new float[n];
+        float[] qArr = new float[n];
+        // Two bursts separated by only 10 samples (0.1 ms), with 0.5 ms padding -> must merge into 1.
+        for (int k = 1000; k < 1500; k++) iArr[k] = 1f;
+        for (int k = 1510; k < 2000; k++) iArr[k] = 1f;
+
+        var (bursts, _) = BurstSegmenter.Segment(iArr, qArr, fs, smoothUs: 10, snrOnDb: 10, snrOffDb: 5, minBurstMs: 0.5, padMs: 0.5);
+        Assert.Single(bursts);
+        Assert.True(bursts[0].Start < 1000);
+        Assert.True(bursts[0].End > 2000);
+    }
+
+    [Fact]
+    public void PacketFramer_MatchesInvertedSyncWord()
+    {
+        byte[] sync = [0x2D, 0xD4, 0x2D, 0xD4];
+        byte[] payload = [0x04, 0xDE, 0xAD, 0xBE, 0xEF];
+        byte[] frame = [0xAA, 0xAA, 0xAA, .. sync, .. payload, 0x00, 0x00];
+        byte[] bits = new byte[frame.Length * 8];
+        for (int b = 0; b < bits.Length; b++)
+            bits[b] = (byte)(1 - ((frame[b / 8] >> (7 - (b % 8))) & 1)); // inverted!
+
+        var res = PacketFramer.DecodeFrameFromBits(bits, sync, minPreambleBits: 16);
+        Assert.NotNull(res);
+        Assert.True(res.Inverted);
+        Assert.Equal(sync, res.SyncBytes);
+        Assert.Equal(4, res.LengthByte);
+        Assert.Equal([0xDE, 0xAD, 0xBE, 0xEF], res.Payload);
+    }
+
+    [Fact]
+    public void GfskDemodulator_RecoversBitsWithTimingOffsetAndCfo()
+    {
+        const double fs = 320_000.0;
+        const double symbolRate = 40_000.0 * 1.002; // +2000 ppm symbol rate mismatch
+        const double cfoHz = 3500.0;
+        const double fdev = 20_000.0;
+        byte[] sync = [0x2D, 0xD4, 0x2D, 0xD4];
+        byte[] payload = [0x04, 0x12, 0x34, 0x56, 0x78];
+        byte[] frame = [0xAA, 0xAA, 0xAA, 0xAA, 0xAA, .. sync, .. payload, 0x00, 0x00];
+        int totalBits = frame.Length * 8;
+        int n = (int)Math.Ceiling(totalBits * fs / symbolRate) + 40;
+        float[] iArr = new float[n];
+        float[] qArr = new float[n];
+
+        double phase = 0.0;
+        double dPhaseScale = 2.0 * Math.PI / fs;
+        for (int k = 0; k < n; k++)
+        {
+            int bitIdx = Math.Min(totalBits - 1, (int)(k * symbolRate / fs));
+            int bit = (frame[bitIdx / 8] >> (7 - (bitIdx % 8))) & 1;
+            double instFreq = (bit == 1 ? fdev : -fdev) + cfoHz;
+            phase += instFreq * dPhaseScale;
+            iArr[k] = (float)Math.Cos(phase);
+            qArr[k] = (float)Math.Sin(phase);
+        }
+
+        float[] fm = GfskDemodulator.Demodulate(iArr, qArr, fs, fdev);
+        double estCfo = GfskDemodulator.CenterCfo(fm, fdev);
+        Assert.InRange(estCfo, cfoHz - 1500, cfoHz + 1500);
+
+        float[] syms = GfskDemodulator.GardnerTimingRecovery(fm, sps: 8, loopBw: 0.03);
+        byte[] bits = new byte[syms.Length];
+        for (int k = 0; k < syms.Length; k++)
+            bits[k] = (byte)(syms[k] > 0f ? 1 : 0);
+
+        var res = PacketFramer.DecodeFrameFromBits(bits, sync, minPreambleBits: 16);
+        Assert.NotNull(res);
+        Assert.Equal(sync, res.SyncBytes);
+        Assert.Equal([0x12, 0x34, 0x56, 0x78], res.Payload);
+    }
+
+    [Fact]
+    public void DecoderOptions_ValidateRejectsInvalidSettings()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DecoderOptions { DcPole = 1.0f }.Validate());
+        Assert.Throws<ArgumentException>(() => new DecoderOptions { SnrOnDb = 5, SnrOffDb = 10 }.Validate());
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DecoderOptions { LpfCutoffHz = 600_000, SampleRate = 1_000_000 }.Validate());
+    }
+
     private static float[] GaussianApprox(float[] input, float sigmaSamples)
     {
         int half = Math.Max(1, (int)Math.Ceiling(3 * sigmaSamples));

@@ -43,6 +43,30 @@ public sealed record DecoderOptions
     public string ExpectedSyncHex { get; init; } = "2DD42DD4";
     /// <summary>Emits per-burst demodulation, symbol sync, and eye-opening diagnostics to the log writer.</summary>
     public bool Verbose { get; init; } = false;
+
+    /// <summary>Validates option bounds and throws <see cref="ArgumentOutOfRangeException"/> or <see cref="ArgumentException"/> on invalid values.</summary>
+    public void Validate()
+    {
+        if (SampleRate <= 0)
+            throw new ArgumentOutOfRangeException(nameof(SampleRate), "SampleRate must be > 0.");
+        if (Decimation < 1)
+            throw new ArgumentOutOfRangeException(nameof(Decimation), "Decimation must be >= 1.");
+        if (SymbolRate <= 0)
+            throw new ArgumentOutOfRangeException(nameof(SymbolRate), "SymbolRate must be > 0.");
+        if (DeviationHz <= 0)
+            throw new ArgumentOutOfRangeException(nameof(DeviationHz), "DeviationHz must be > 0.");
+        if (DcPole is <= 0f or >= 1f)
+            throw new ArgumentOutOfRangeException(nameof(DcPole), "DcPole must be strictly between 0 and 1.");
+        if (LpfCutoffHz <= 0 || LpfCutoffHz >= SampleRate * 0.5)
+            throw new ArgumentOutOfRangeException(nameof(LpfCutoffHz), "LpfCutoffHz must be between 0 and Nyquist (SampleRate / 2).");
+        if (SnrOffDb > SnrOnDb)
+            throw new ArgumentException("SnrOffDb must be <= SnrOnDb.");
+        double fsDec = SampleRate / Decimation;
+        double spsExact = fsDec / SymbolRate;
+        int sps = (int)Math.Round(spsExact);
+        if (Math.Abs(spsExact - sps) > 1e-6 || sps < 2)
+            throw new ArgumentException($"Decimated sample rate {fsDec} Hz must be an integer multiple (>=2) of symbol rate {SymbolRate} Hz.");
+    }
 }
 
 /// <summary>

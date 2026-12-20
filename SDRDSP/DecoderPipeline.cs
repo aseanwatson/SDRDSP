@@ -26,15 +26,11 @@ public sealed class DecoderPipeline
     {
         if (iSamples.Length != qSamples.Length)
             throw new ArgumentException("I and Q sample arrays must have equal length.");
-        if (options.Decimation < 1)
-            throw new ArgumentOutOfRangeException(nameof(options), "Decimation must be >= 1.");
+        options.Validate();
 
         double fs = options.SampleRate;
         double fsDec = fs / options.Decimation;
-        double spsExact = fsDec / options.SymbolRate;
-        int sps = (int)Math.Round(spsExact);
-        if (Math.Abs(spsExact - sps) > 1e-6 || sps < 2)
-            throw new ArgumentException($"Decimated sample rate {fsDec} Hz must be an integer multiple (>=2) of symbol rate {options.SymbolRate} Hz.");
+        int sps = (int)Math.Round(fsDec / options.SymbolRate);
 
         int n = iSamples.Length;
         float[] workI = iSamples;
@@ -193,7 +189,9 @@ public sealed class DecoderPipeline
             CrcHex: Convert.ToHexString(frame.CrcBytes),
             CrcOk: frame.CrcOk,
             RawHexAfterPreamble: Convert.ToHexString(frame.RawAfter));
-        var frameInfo = ArcPulse2FrameInfo.Parse(frame.Payload);
+        var frameInfo = (syncMatch || frame.CrcOk)
+            ? ArcPulse2FrameInfo.Parse(frame.Payload)
+            : UnknownFrameInfo.FromPayload(frame.Payload);
         var pkt = new DecodedPacket(burstIndex, startSample, rf, raw, frameInfo);
 
         log?.WriteLine(
@@ -231,20 +229,29 @@ public sealed class DecoderPipeline
         float[] iOut = new float[iIn.Length];
         float[] qOut = new float[qIn.Length];
         double dPhase = 2.0 * Math.PI * shiftHz / sampleRate;
-        double phase = 0.0;
-        const double TwoPi = 2.0 * Math.PI;
+        float stepRe = (float)Math.Cos(dPhase);
+        float stepIm = (float)Math.Sin(dPhase);
+        float oscRe = 1f;
+        float oscIm = 0f;
+        int renorm = 0;
 
         for (int n = 0; n < iIn.Length; n++)
         {
-            float c = (float)Math.Cos(phase);
-            float s = (float)Math.Sin(phase);
             float xi = iIn[n];
             float xq = qIn[n];
-            iOut[n] = xi * c - xq * s;
-            qOut[n] = xi * s + xq * c;
-            phase += dPhase;
-            if (phase >= TwoPi) phase -= TwoPi;
-            else if (phase <= -TwoPi) phase += TwoPi;
+            iOut[n] = xi * oscRe - xq * oscIm;
+            qOut[n] = xi * oscIm + xq * oscRe;
+            float nextRe = oscRe * stepRe - oscIm * stepIm;
+            float nextIm = oscRe * stepIm + oscIm * stepRe;
+            oscRe = nextRe;
+            oscIm = nextIm;
+            if (++renorm >= 4096)
+            {
+                float invMag = 1f / MathF.Sqrt(oscRe * oscRe + oscIm * oscIm);
+                oscRe *= invMag;
+                oscIm *= invMag;
+                renorm = 0;
+            }
         }
 
         return (iOut, qOut);

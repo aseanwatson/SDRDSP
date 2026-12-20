@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading.Channels;
 using NWaves.Filters.Base;
 using NWaves.Filters.Fda;
 using RtlSdrManager;
@@ -91,10 +92,33 @@ public sealed class SurveyStreamProcessor : IDisposable
     private bool _noiseInitialized;
     private int _noiseSamplesSeen;
 
-    // Raw CU8 pre-trigger ring buffer (bytes, 2 bytes per complex sample)
+    // Raw CU8 + decimated IQ pre-trigger ring buffers
     private readonly byte[] _preRing;
     private int _preWritePos;
     private int _preCount;
+    private readonly float[] _preDecI;
+    private readonly float[] _preDecQ;
+    private int _preDecWritePos;
+    private int _preDecCount;
+
+    // Monotonic sample-based timestamping
+    private DateTimeOffset? _surveyStartUtc;
+    private long _totalInputSamples;
+
+    // Background worker channel so disk I/O + decoding never stalls the RTL-SDR reader
+    private sealed record PendingBurst(
+        int Sequence,
+        DateTimeOffset StartUtc,
+        long StartSample,
+        float PeakDb,
+        double NoiseFloorDb,
+        byte[] RawCu8,
+        float[] DecI,
+        float[] DecQ,
+        bool Truncated);
+
+    private readonly Channel<PendingBurst> _burstChannel;
+    private readonly Task _workerTask;
 
     // Active burst state
     private long _totalDecSamples;
@@ -149,12 +173,25 @@ public sealed class SurveyStreamProcessor : IDisposable
 
         int preSamples = Math.Max(_decim, (int)Math.Round(options.SampleRate * options.Decoder.PadMs * 1e-3));
         _preRing = new byte[preSamples * 2];
+        int preDecSamples = Math.Max(1, preSamples / _decim);
+        _preDecI = new float[preDecSamples];
+        _preDecQ = new float[preDecSamples];
+
+        _burstChannel = Channel.CreateBounded<PendingBurst>(new BoundedChannelOptions(64)
+        {
+            SingleReader = true,
+            SingleWriter = true,
+            FullMode = BoundedChannelFullMode.Wait,
+        });
+        _workerTask = Task.Run(ProcessBurstQueueAsync);
     }
 
     public void ProcessCu8Block(ReadOnlySpan<byte> rawCu8, DateTimeOffset blockTimestampUtc)
     {
         if (rawCu8.Length < 2)
             return;
+
+        _surveyStartUtc ??= blockTimestampUtc;
 
         int pairCount = rawCu8.Length / 2;
         float pole = _options.Decoder.DcPole;
@@ -173,6 +210,7 @@ public sealed class SurveyStreamProcessor : IDisposable
         {
             byte bi = rawCu8[s * 2];
             byte bq = rawCu8[s * 2 + 1];
+            _totalInputSamples++;
 
             if (_inBurst)
             {
@@ -285,20 +323,30 @@ public sealed class SurveyStreamProcessor : IDisposable
                     _belowOffCount = 0;
                     _burstPeakDb = rssiDb;
                     _burstNoiseFloorDb = noiseDb;
-                    _burstStartSample = _totalDecSamples;
-                    _burstStartUtc = blockTimestampUtc.AddSeconds((s - pairCount) / (double)_options.SampleRate);
+                    _burstStartSample = Math.Max(0, _totalDecSamples - _preDecCount);
+                    _burstStartUtc = _surveyStartUtc!.Value.AddSeconds((_totalInputSamples - (_preCount / 2)) / (double)_options.SampleRate);
                     _burstDecI.Clear();
                     _burstDecQ.Clear();
                     _burstCu8.SetLength(0);
                     CopyPreRingToBurst();
+                    CopyPreDecRingToBurst();
                     _burstDecI.Add(fi);
                     _burstDecQ.Add(fq);
                 }
                 else
                 {
-                    // Very slow upward/downward tracking of background noise floor
-                    double alpha = avgPwr < _noiseFloorPower ? 0.002 : 0.0002;
-                    _noiseFloorPower += (avgPwr - _noiseFloorPower) * alpha;
+                    // Store decimated pre-roll and freeze floor updates near the trigger threshold.
+                    _preDecI[_preDecWritePos] = fi;
+                    _preDecQ[_preDecWritePos] = fq;
+                    _preDecWritePos = (_preDecWritePos + 1) % _preDecI.Length;
+                    if (_preDecCount < _preDecI.Length)
+                        _preDecCount++;
+
+                    if (rssiDb < threshOff - 3.0)
+                    {
+                        double alpha = avgPwr < _noiseFloorPower ? 0.002 : 0.0002;
+                        _noiseFloorPower += (avgPwr - _noiseFloorPower) * alpha;
+                    }
                 }
             }
             else
@@ -313,9 +361,13 @@ public sealed class SurveyStreamProcessor : IDisposable
                 else
                     _belowOffCount = 0;
 
-                if (_belowOffCount >= _postPadDecSamples || _burstDecI.Count >= _maxDecSamples)
+                if (_belowOffCount >= _postPadDecSamples)
                 {
-                    FinalizeBurst();
+                    FinalizeBurst(truncated: false);
+                }
+                else if (_burstDecI.Count >= _maxDecSamples)
+                {
+                    FinalizeBurst(truncated: true);
                 }
             }
         }
@@ -329,7 +381,9 @@ public sealed class SurveyStreamProcessor : IDisposable
     public void Flush()
     {
         if (_inBurst)
-            FinalizeBurst();
+            FinalizeBurst(truncated: false);
+        _burstChannel.Writer.TryComplete();
+        _workerTask.GetAwaiter().GetResult();
         _jsonl.Flush();
     }
 
@@ -352,7 +406,36 @@ public sealed class SurveyStreamProcessor : IDisposable
         _preCount = 0;
     }
 
-    private void FinalizeBurst()
+    private void CopyPreDecRingToBurst()
+    {
+        if (_preDecCount == 0)
+            return;
+        if (_preDecCount < _preDecI.Length)
+        {
+            for (int i = 0; i < _preDecCount; i++)
+            {
+                _burstDecI.Add(_preDecI[i]);
+                _burstDecQ.Add(_preDecQ[i]);
+            }
+        }
+        else
+        {
+            for (int i = _preDecWritePos; i < _preDecI.Length; i++)
+            {
+                _burstDecI.Add(_preDecI[i]);
+                _burstDecQ.Add(_preDecQ[i]);
+            }
+            for (int i = 0; i < _preDecWritePos; i++)
+            {
+                _burstDecI.Add(_preDecI[i]);
+                _burstDecQ.Add(_preDecQ[i]);
+            }
+        }
+        _preDecWritePos = 0;
+        _preDecCount = 0;
+    }
+
+    private void FinalizeBurst(bool truncated)
     {
         _inBurst = false;
         int decCount = _burstDecI.Count;
@@ -365,59 +448,80 @@ public sealed class SurveyStreamProcessor : IDisposable
         }
 
         BurstsSaved++;
-        int seq = BurstsSaved;
-        string fileName = $"burst_{seq:D6}_{_burstStartUtc:yyyyMMdd_HHmmssfff}.cu8";
-        string fullPath = Path.Combine(_options.OutputDirectory, fileName);
-        File.WriteAllBytes(fullPath, _burstCu8.ToArray());
-
-        double snrDb = _burstPeakDb - _burstNoiseFloorDb;
-        var decI = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_burstDecI);
-        var decQ = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_burstDecQ);
-
-        DecodedPacket? pkt = _decoder.DecodeBurst(
-            decI,
-            decQ,
-            seq,
-            _burstStartSample,
-            _burstPeakDb,
-            (float)snrDb,
-            _options.Decoder,
-            _log);
-
-        if (pkt is not null)
-            PacketsDecoded++;
-
-        var rf = pkt?.Rf ?? new RfInfo(
-            PeakRssiDb: Math.Round(_burstPeakDb, 2),
-            SnrDb: Math.Round(snrDb, 2),
-            CfoHz: 0.0,
-            SampleCount: decCount,
-            SampleRate: _fsDec,
-            PreambleBits: 0,
-            PolarityInverted: false);
-
-        var record = new SurveyRecord(
-            TimestampUtc: _burstStartUtc.ToString("O"),
-            Cu8File: fullPath,
-            SampleRate: _options.SampleRate,
-            TuneFrequencyHz: _options.CenterFrequencyHz - _options.OffsetHz,
-            TargetFrequencyHz: _options.CenterFrequencyHz,
-            Rf: rf,
-            Raw: pkt?.Raw,
-            Frame: pkt?.Frame);
-
-        _jsonl.WriteLine(JsonSerializer.Serialize(record));
-        _log?.WriteLine(
-            $"  [saved] {fileName} ({_burstCu8.Length:N0} bytes) rssi={rf.PeakRssiDb:F1} dB snr={rf.SnrDb:F1} dB " +
-            $"sync={pkt?.Raw.SyncWord ?? "-"} payload={pkt?.Raw.PayloadHex ?? "-"}");
+        var pending = new PendingBurst(
+            Sequence: BurstsSaved,
+            StartUtc: _burstStartUtc,
+            StartSample: _burstStartSample,
+            PeakDb: _burstPeakDb,
+            NoiseFloorDb: _burstNoiseFloorDb,
+            RawCu8: _burstCu8.ToArray(),
+            DecI: [.. _burstDecI],
+            DecQ: [.. _burstDecQ],
+            Truncated: truncated);
 
         _burstDecI.Clear();
         _burstDecQ.Clear();
         _burstCu8.SetLength(0);
+
+        if (!_burstChannel.Writer.TryWrite(pending))
+        {
+            _burstChannel.Writer.WriteAsync(pending).AsTask().GetAwaiter().GetResult();
+        }
+    }
+
+    private async Task ProcessBurstQueueAsync()
+    {
+        await foreach (var b in _burstChannel.Reader.ReadAllAsync())
+        {
+            string fileName = $"burst_{b.Sequence:D6}_{b.StartUtc:yyyyMMdd_HHmmssfff}.cu8";
+            string fullPath = Path.Combine(_options.OutputDirectory, fileName);
+            await File.WriteAllBytesAsync(fullPath, b.RawCu8);
+
+            double snrDb = b.PeakDb - b.NoiseFloorDb;
+            DecodedPacket? pkt = _decoder.DecodeBurst(
+                b.DecI,
+                b.DecQ,
+                b.Sequence,
+                b.StartSample,
+                b.PeakDb,
+                (float)snrDb,
+                _options.Decoder,
+                _log);
+
+            if (pkt is not null)
+                PacketsDecoded++;
+
+            var rf = pkt?.Rf ?? new RfInfo(
+                PeakRssiDb: Math.Round(b.PeakDb, 2),
+                SnrDb: Math.Round(snrDb, 2),
+                CfoHz: 0.0,
+                SampleCount: b.DecI.Length,
+                SampleRate: _fsDec,
+                PreambleBits: 0,
+                PolarityInverted: false);
+
+            var record = new SurveyRecord(
+                TimestampUtc: b.StartUtc.ToString("O"),
+                Cu8File: fullPath,
+                SampleRate: _options.SampleRate,
+                TuneFrequencyHz: _options.CenterFrequencyHz - _options.OffsetHz,
+                TargetFrequencyHz: _options.CenterFrequencyHz,
+                Rf: rf,
+                Raw: pkt?.Raw,
+                Frame: pkt?.Frame);
+
+            _jsonl.WriteLine(JsonSerializer.Serialize(record));
+            _log?.WriteLine(
+                $"  [saved] {fileName} ({b.RawCu8.Length:N0} bytes{(b.Truncated ? ", truncated" : "")}) " +
+                $"rssi={rf.PeakRssiDb:F1} dB snr={rf.SnrDb:F1} dB " +
+                $"sync={pkt?.Raw.SyncWord ?? "-"} payload={pkt?.Raw.PayloadHex ?? "-"}");
+        }
     }
 
     public void Dispose()
     {
+        _burstChannel.Writer.TryComplete();
+        _workerTask.GetAwaiter().GetResult();
         _jsonl.Dispose();
         _burstCu8.Dispose();
     }
