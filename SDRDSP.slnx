@@ -1,5 +1,6 @@
 <Solution>
   <Project Path="SDRDSP\SDRDSP.csproj" />
   <Project Path="capture\capture.csproj" />
+  <Project Path="decode\decode.csproj" />
   <Project Path="SDRDSP.Tests\SDRDSP.Tests.csproj" />
 </Solution>
