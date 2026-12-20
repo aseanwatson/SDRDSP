@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Text.Json;
 using SDRDSP;
+using SDRDSP.PacketSources;
 
 string? inputPath = null;
+string? surveyDir = null;
 string? jsonlPath = null;
 string outDir = "survey";
 bool liveMode = false;
@@ -56,6 +58,9 @@ for (int i = 0; i < args.Length; i++)
             break;
         case "--input" when i + 1 < args.Length:
             inputPath = args[++i];
+            break;
+        case "--survey-dir" when i + 1 < args.Length:
+            surveyDir = args[++i];
             break;
         case "--jsonl" when i + 1 < args.Length:
             jsonlPath = args[++i];
@@ -164,6 +169,43 @@ if (liveMode)
     return 0;
 }
 
+if (!string.IsNullOrEmpty(surveyDir))
+{
+    string indexJsonl = string.IsNullOrEmpty(jsonlPath) || Path.GetFullPath(jsonlPath) == Path.GetFullPath(Path.Combine(surveyDir, "survey.jsonl"))
+        ? Path.Combine(surveyDir, "survey.jsonl")
+        : jsonlPath;
+    var options = new DecoderOptions
+    {
+        SampleRate = sampleRate ?? 1_600_000.0,
+        OffsetHz = offsetHz ?? 250_000.0,
+        SkipDcAndTranslate = false,
+        LpfTaps = lpfTaps,
+        LpfCutoffHz = lpfCutoffHz,
+        Decimation = decimation,
+        SymbolRate = symbolRate,
+        DeviationHz = deviationHz,
+        SnrOnDb = snrOnDb,
+        SnrOffDb = snrOffDb,
+        GardnerLoopBw = gardnerBw,
+        ExpectedSyncHex = expectedSync,
+        Verbose = verbose,
+    };
+
+    var source = new SurveyFolderPacketSource(surveyDir, options, jsonlPath: indexJsonl, log: Console.Out);
+    int count = 0;
+    await foreach (var ev in source.ReadPacketsAsync())
+    {
+        count++;
+        var p = ev.Packet;
+        Console.WriteLine(
+            $"  #{p.BurstIndex} sample={p.StartSample} rssi={p.Rf.PeakRssiDb:F1}dB " +
+            $"sync={p.Raw.SyncWord}{(p.Raw.SyncMatchesExpected ? "*" : "")} " +
+            $"crc={(p.Raw.CrcOk ? "OK" : "FAIL")} payload={p.Raw.PayloadHex}");
+    }
+    Console.WriteLine($"Replayed {count} packet(s) from {surveyDir}.");
+    return 0;
+}
+
 if (string.IsNullOrEmpty(inputPath))
 {
     PrintUsage();
@@ -181,26 +223,7 @@ double effectiveRate = sampleRate ?? (isCu8 ? 1_600_000.0 : Capture.SampleRate);
 double effectiveOffset = offsetHz ?? (isCu8 ? 250_000.0 : 0.0);
 bool effectiveSkip = skipPreprocess || (!isCu8 && offsetHz is null);
 
-float[] iSamples;
-float[] qSamples;
-
-if (isCu8)
-{
-    var (iArr, qArr, clips, maxAbs) = DecoderPipeline.LoadCu8(inputPath);
-    iSamples = iArr;
-    qSamples = qArr;
-    double clipPct = 100.0 * clips / Math.Max(1, iArr.Length * 2);
-    Console.WriteLine($"[1/12] Loaded CU8: {inputPath} ({iArr.Length:N0} samples, {iArr.Length / effectiveRate:F3} s, fs={effectiveRate / 1e6:F3} MS/s, offset={effectiveOffset / 1e3:+0.0;-0.0} kHz, clip={clipPct:F4}%, max|IQ|={maxAbs:F3})");
-}
-else
-{
-    var (iArr, qArr, maxAbs) = DecoderPipeline.LoadCf32(inputPath);
-    iSamples = iArr;
-    qSamples = qArr;
-    Console.WriteLine($"[1/12] Loaded CF32: {inputPath} ({iArr.Length:N0} samples, {iArr.Length / effectiveRate:F3} s, fs={effectiveRate / 1e6:F3} MS/s, max|IQ|={maxAbs:F3})");
-}
-
-var options = new DecoderOptions
+var fileOptions = new DecoderOptions
 {
     SampleRate = effectiveRate,
     OffsetHz = effectiveOffset,
@@ -217,15 +240,18 @@ var options = new DecoderOptions
     Verbose = verbose,
 };
 
-var pipeline = new DecoderPipeline();
-var result = pipeline.Process(iSamples, qSamples, options, Console.Out);
-
-if (!string.IsNullOrEmpty(jsonlPath))
+IPacketSource fileSource = new FilePacketSource(inputPath, fileOptions, Console.Out);
+StreamWriter? outWriter = !string.IsNullOrEmpty(jsonlPath) ? new StreamWriter(jsonlPath) : null;
+try
 {
-    using var writer = new StreamWriter(jsonlPath);
-    foreach (var pkt in result.Packets)
-        writer.WriteLine(JsonSerializer.Serialize(pkt));
-    Console.WriteLine($"Wrote JSONL to {jsonlPath}");
+    await foreach (var ev in fileSource.ReadPacketsAsync())
+        outWriter?.WriteLine(JsonSerializer.Serialize(ev.Packet));
+    if (outWriter is not null)
+        Console.WriteLine($"Wrote JSONL to {jsonlPath}");
+}
+finally
+{
+    outWriter?.Dispose();
 }
 
 return 0;
@@ -235,9 +261,11 @@ static void PrintUsage()
     Console.Error.WriteLine("""
         Usage:
           decode <input.cf32|input.cu8> [options]
+          decode --survey-dir <dir> [--jsonl <index.jsonl>] [options]
           decode --live [--out-dir <dir>] [--jsonl <path>] [options]
 
-        Live survey options:
+        Source options:
+          --survey-dir <dir>       Replay a survey folder using its JSONL index to locate .cu8 segments
           --live                   Capture continuously from RTL-SDR via RtlSdrManager until Ctrl+C
           --out-dir <dir>          Directory for per-burst .cu8 files (default: survey)
           --gain <db>              Manual tuner gain in dB (default: 30)

@@ -40,6 +40,7 @@ public sealed record SurveyOptions
 public sealed record SurveyRecord(
     [property: JsonPropertyName("timestamp")] string TimestampUtc,
     [property: JsonPropertyName("cu8_file")] string Cu8File,
+    [property: JsonPropertyName("start_sample")] long StartSample,
     [property: JsonPropertyName("sample_rate")] int SampleRate,
     [property: JsonPropertyName("tune_freq_hz")] int TuneFrequencyHz,
     [property: JsonPropertyName("target_freq_hz")] int TargetFrequencyHz,
@@ -59,6 +60,7 @@ public sealed class SurveyStreamProcessor : IDisposable
     private readonly SurveyOptions _options;
     private readonly DecoderPipeline _decoder = new();
     private readonly TextWriter? _log;
+    private readonly Action<SurveyRecord>? _onRecord;
     private readonly StreamWriter _jsonl;
     private readonly double _fsDec;
     private readonly int _decim;
@@ -135,10 +137,11 @@ public sealed class SurveyStreamProcessor : IDisposable
     public int BurstsSaved { get; private set; }
     public int PacketsDecoded { get; private set; }
 
-    public SurveyStreamProcessor(SurveyOptions options, TextWriter? log = null)
+    public SurveyStreamProcessor(SurveyOptions options, TextWriter? log = null, Action<SurveyRecord>? onRecord = null)
     {
         _options = options;
         _log = log;
+        _onRecord = onRecord;
         Directory.CreateDirectory(options.OutputDirectory);
 
         string? jsonlDir = Path.GetDirectoryName(Path.GetFullPath(options.JsonlPath));
@@ -503,6 +506,7 @@ public sealed class SurveyStreamProcessor : IDisposable
             var record = new SurveyRecord(
                 TimestampUtc: b.StartUtc.ToString("O"),
                 Cu8File: fullPath,
+                StartSample: b.StartSample,
                 SampleRate: _options.SampleRate,
                 TuneFrequencyHz: _options.CenterFrequencyHz - _options.OffsetHz,
                 TargetFrequencyHz: _options.CenterFrequencyHz,
@@ -511,6 +515,7 @@ public sealed class SurveyStreamProcessor : IDisposable
                 Frame: pkt?.Frame);
 
             _jsonl.WriteLine(JsonSerializer.Serialize(record));
+            _onRecord?.Invoke(record);
             _log?.WriteLine(
                 $"  [saved] {fileName} ({b.RawCu8.Length:N0} bytes{(b.Truncated ? ", truncated" : "")}) " +
                 $"rssi={rf.PeakRssiDb:F1} dB snr={rf.SnrDb:F1} dB " +
@@ -531,7 +536,11 @@ public static class LiveSurvey
 {
     private const int ReadSize = 65_536;
 
-    public static SurveySummary Run(SurveyOptions options, CancellationToken cancellationToken, TextWriter? log = null)
+    public static SurveySummary Run(
+        SurveyOptions options,
+        CancellationToken cancellationToken,
+        TextWriter? log = null,
+        Action<SurveyRecord>? onRecord = null)
     {
         RtlSdrDeviceManager manager = RtlSdrDeviceManager.Instance;
         if (manager.CountDevices == 0)
@@ -574,7 +583,7 @@ public static class LiveSurvey
                 $"fs={options.SampleRate / 1e6:F3} MS/s, gain={(options.GainDb.HasValue ? $"{options.GainDb.Value:F1} dB" : "AGC")}, " +
                 $"out={options.OutputDirectory}, jsonl={options.JsonlPath}");
 
-            using var processor = new SurveyStreamProcessor(options, log);
+            using var processor = new SurveyStreamProcessor(options, log, onRecord);
             object notificationLock = new();
             bool notified = false;
             EventHandler<SamplesAvailableEventArgs> onSamples = (_, _) =>
