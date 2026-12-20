@@ -39,28 +39,12 @@ public sealed record SurveyOptions
 public sealed record SurveyRecord(
     [property: JsonPropertyName("timestamp")] string TimestampUtc,
     [property: JsonPropertyName("cu8_file")] string Cu8File,
-    [property: JsonPropertyName("sync_word")] string? SyncWord,
-    [property: JsonPropertyName("payload")] string? PayloadHex,
-    [property: JsonPropertyName("header_hex")] string? HeaderHex,
-    [property: JsonPropertyName("frame_type")] string? FrameType,
-    [property: JsonPropertyName("hop")] int? Hop,
-    [property: JsonPropertyName("is_repeater")] bool? IsRepeater,
-    [property: JsonPropertyName("src_addr")] string? SrcAddr,
-    [property: JsonPropertyName("dst_addr")] string? DstAddr,
-    [property: JsonPropertyName("status_flags")] string? StatusFlags,
-    [property: JsonPropertyName("status_byte")] int? StatusByte,
-    [property: JsonPropertyName("command_trailer")] string? CommandTrailer,
-    [property: JsonPropertyName("rssi_db")] double RssiDb,
-    [property: JsonPropertyName("snr_db")] double SnrDb,
-    [property: JsonPropertyName("duration_ms")] double DurationMs,
-    [property: JsonPropertyName("cfo_hz")] double? CfoHz,
-    [property: JsonPropertyName("preamble_bits")] int? PreambleBits,
-    [property: JsonPropertyName("length_byte")] int? LengthByte,
-    [property: JsonPropertyName("crc_hex")] string? CrcHex,
-    [property: JsonPropertyName("crc_ok")] bool? CrcOk,
     [property: JsonPropertyName("sample_rate")] int SampleRate,
     [property: JsonPropertyName("tune_freq_hz")] int TuneFrequencyHz,
-    [property: JsonPropertyName("target_freq_hz")] int TargetFrequencyHz);
+    [property: JsonPropertyName("target_freq_hz")] int TargetFrequencyHz,
+    [property: JsonPropertyName("rf")] RfInfo Rf,
+    [property: JsonPropertyName("raw")] RawPacket? Raw,
+    [property: JsonPropertyName("frame")] ArcPulse2FrameInfo? Frame);
 
 public sealed record SurveySummary(int BurstsSaved, int PacketsDecoded, double ElapsedSeconds);
 
@@ -113,6 +97,8 @@ public sealed class SurveyStreamProcessor : IDisposable
     private int _preCount;
 
     // Active burst state
+    private long _totalDecSamples;
+    private long _burstStartSample;
     private bool _inBurst;
     private int _belowOffCount;
     private float _burstPeakDb;
@@ -240,6 +226,7 @@ public sealed class SurveyStreamProcessor : IDisposable
             if (_decimPhase < _decim)
                 continue;
             _decimPhase = 0;
+            _totalDecSamples++;
 
             float fi = 0f;
             float fq = 0f;
@@ -298,6 +285,7 @@ public sealed class SurveyStreamProcessor : IDisposable
                     _belowOffCount = 0;
                     _burstPeakDb = rssiDb;
                     _burstNoiseFloorDb = noiseDb;
+                    _burstStartSample = _totalDecSamples;
                     _burstStartUtc = blockTimestampUtc.AddSeconds((s - pairCount) / (double)_options.SampleRate);
                     _burstDecI.Clear();
                     _burstDecQ.Clear();
@@ -383,7 +371,6 @@ public sealed class SurveyStreamProcessor : IDisposable
         File.WriteAllBytes(fullPath, _burstCu8.ToArray());
 
         double snrDb = _burstPeakDb - _burstNoiseFloorDb;
-        double durationMs = decCount / _fsDec * 1e3;
         var decI = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_burstDecI);
         var decQ = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_burstDecQ);
 
@@ -391,7 +378,7 @@ public sealed class SurveyStreamProcessor : IDisposable
             decI,
             decQ,
             seq,
-            0.0,
+            _burstStartSample,
             _burstPeakDb,
             (float)snrDb,
             _options.Decoder,
@@ -400,36 +387,29 @@ public sealed class SurveyStreamProcessor : IDisposable
         if (pkt is not null)
             PacketsDecoded++;
 
+        var rf = pkt?.Rf ?? new RfInfo(
+            PeakRssiDb: Math.Round(_burstPeakDb, 2),
+            SnrDb: Math.Round(snrDb, 2),
+            CfoHz: 0.0,
+            SampleCount: decCount,
+            SampleRate: _fsDec,
+            PreambleBits: 0,
+            PolarityInverted: false);
+
         var record = new SurveyRecord(
             TimestampUtc: _burstStartUtc.ToString("O"),
             Cu8File: fullPath,
-            SyncWord: pkt?.SyncWord,
-            PayloadHex: pkt?.PayloadHex,
-            HeaderHex: pkt?.HeaderHex,
-            FrameType: pkt?.FrameType,
-            Hop: pkt?.Hop,
-            IsRepeater: pkt?.IsRepeater,
-            SrcAddr: pkt?.SrcAddr,
-            DstAddr: pkt?.DstAddr,
-            StatusFlags: pkt?.StatusFlags,
-            StatusByte: pkt?.StatusByte,
-            CommandTrailer: pkt?.CommandTrailer,
-            RssiDb: Math.Round(_burstPeakDb, 2),
-            SnrDb: Math.Round(snrDb, 2),
-            DurationMs: Math.Round(durationMs, 3),
-            CfoHz: pkt?.CfoHz,
-            PreambleBits: pkt?.PreambleBits,
-            LengthByte: pkt?.LengthByte,
-            CrcHex: pkt?.CrcHex,
-            CrcOk: pkt?.CrcOk,
             SampleRate: _options.SampleRate,
             TuneFrequencyHz: _options.CenterFrequencyHz - _options.OffsetHz,
-            TargetFrequencyHz: _options.CenterFrequencyHz);
+            TargetFrequencyHz: _options.CenterFrequencyHz,
+            Rf: rf,
+            Raw: pkt?.Raw,
+            Frame: pkt?.Frame);
 
         _jsonl.WriteLine(JsonSerializer.Serialize(record));
         _log?.WriteLine(
-            $"  [saved] {fileName} ({_burstCu8.Length:N0} bytes) rssi={record.RssiDb:F1} dB snr={record.SnrDb:F1} dB " +
-            $"sync={record.SyncWord ?? "-"} payload={record.PayloadHex ?? "-"}");
+            $"  [saved] {fileName} ({_burstCu8.Length:N0} bytes) rssi={rf.PeakRssiDb:F1} dB snr={rf.SnrDb:F1} dB " +
+            $"sync={pkt?.Raw.SyncWord ?? "-"} payload={pkt?.Raw.PayloadHex ?? "-"}");
 
         _burstDecI.Clear();
         _burstDecQ.Clear();

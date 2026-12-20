@@ -84,41 +84,65 @@ public sealed class DecoderPipelineTests
         Assert.Equal(1, result.BurstCount);
         Assert.Single(result.Packets);
         var pkt = result.Packets[0];
-        Assert.Equal("2DD42DD4", pkt.SyncWord);
-        Assert.True(pkt.SyncMatchesExpected);
-        Assert.Equal(payload.Length, pkt.LengthByte);
-        Assert.Equal(Convert.ToHexString(payload), pkt.PayloadHex);
-        Assert.True(pkt.CrcOk);
+        Assert.Equal("2DD42DD4", pkt.Raw.SyncWord);
+        Assert.True(pkt.Raw.SyncMatchesExpected);
+        Assert.Equal(payload.Length, pkt.Raw.LengthByte);
+        Assert.Equal(Convert.ToHexString(payload), pkt.Raw.PayloadHex);
+        Assert.True(pkt.Raw.CrcOk);
+        Assert.IsType<UnknownFrameInfo>(pkt.Frame);
     }
 
     [Fact]
-    public void ArcPulse2FrameInfo_ParsesStatusAckAndCommandFrames()
+    public void ArcPulse2FrameInfo_ParsesSubclassesAndUnknownFallback()
     {
-        var status = ArcPulse2FrameInfo.Parse(Convert.FromHexString("45D1AF33197C40B7945200010060"));
+        var status = Assert.IsType<StatusFrameInfo>(
+            ArcPulse2FrameInfo.Parse(Convert.FromHexString("45D1AF33197C40B7945200010060")));
         Assert.Equal("45D1", status.HeaderHex);
-        Assert.Equal("status", status.FrameType);
         Assert.Equal(1, status.Hop);
         Assert.True(status.IsRepeater);
         Assert.Equal("AF33197C", status.SrcAddr);
         Assert.Equal("40B79452", status.DstAddr);
         Assert.Equal("000100", status.StatusFlags);
         Assert.Equal(0x60, status.StatusByte);
-        Assert.Null(status.CommandTrailer);
+        Assert.Null(CommandFrameInfo.TryParse(Convert.FromHexString("45D1AF33197C40B7945200010060")));
 
-        var ack = ArcPulse2FrameInfo.Parse(Convert.FromHexString("42C1022D45B4D63BCEEF000100"));
-        Assert.Equal("ack", ack.FrameType);
+        var ack = Assert.IsType<AckFrameInfo>(
+            ArcPulse2FrameInfo.Parse(Convert.FromHexString("42C1022D45B4D63BCEEF000100")));
         Assert.Equal(0, ack.Hop);
         Assert.False(ack.IsRepeater);
         Assert.Equal("022D45B4", ack.SrcAddr);
         Assert.Equal("D63BCEEF", ack.DstAddr);
-        Assert.Null(ack.StatusByte);
 
-        var cmd = ArcPulse2FrameInfo.Parse(Convert.FromHexString("15E1911E4928C327E803A4A62B63050120"));
-        Assert.Equal("command", cmd.FrameType);
+        var cmd = Assert.IsType<CommandFrameInfo>(
+            ArcPulse2FrameInfo.Parse(Convert.FromHexString("15E1911E4928C327E803A4A62B63050120")));
         Assert.Equal(1, cmd.Hop);
         Assert.True(cmd.IsRepeater);
         Assert.Equal("050120", cmd.CommandTrailer);
-        Assert.Null(cmd.SrcAddr);
+
+        var tel = Assert.IsType<TelemetryFrameInfo>(
+            ArcPulse2FrameInfo.Parse(Convert.FromHexString("12E28995EC18321A7134F498703DD79201840064B4")));
+        Assert.Equal(0, tel.Hop);
+        Assert.False(tel.IsRepeater);
+        Assert.Equal("00", tel.MotionFlags);
+        Assert.Equal(100, tel.ClosedPercent);
+        Assert.Equal(180, tel.TiltDegrees);
+
+        var telMoving = Assert.IsType<TelemetryFrameInfo>(
+            ArcPulse2FrameInfo.Parse(Convert.FromHexString("12E2C676C8DFCD64A98061D97837502D130E201D9D")));
+        Assert.Equal("20", telMoving.MotionFlags);
+        Assert.Equal(29, telMoving.ClosedPercent);
+        Assert.Equal(157, telMoving.TiltDegrees);
+
+        var remote = Assert.IsType<RemoteFrameInfo>(
+            ArcPulse2FrameInfo.Parse(Convert.FromHexString("15C17DB784AA59EE1F158A89731C35BD85DC")));
+        Assert.Equal(1, remote.Hop);
+        Assert.True(remote.IsRepeater);
+
+        var unknown = Assert.IsType<UnknownFrameInfo>(
+            ArcPulse2FrameInfo.Parse(Convert.FromHexString("92FF1234")));
+        Assert.Equal("92FF", unknown.HeaderHex);
+        Assert.Equal(0, unknown.Hop);
+        Assert.False(unknown.IsRepeater);
     }
 
     private static float[] GaussianApprox(float[] input, float sigmaSamples)

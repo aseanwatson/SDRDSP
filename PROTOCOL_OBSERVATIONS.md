@@ -49,6 +49,7 @@ Confirmed via isolated `move + move-back` tests (`/tmp/rf_verify.jsonl`):
 |---|---|---|---|---|
 | `8D9` | Sun E | `Shades Hub 1S` (`192.168.1.9`) | `D63BCEEF` | `022D45B4` |
 | `JZC` | Kit S | `Shade Hub 1N` (`192.168.1.13`) | `87098F15` | `022D45B4` |
+| `JBQ` | Dng N | `Shade Hub 1N` (`192.168.1.13`) | `21ACF1A6` | `6C934D3C` |
 | `BAI` | Main SW Solar | `Shades Hub 2S` (`192.168.1.147`) | `AF33197C` | `40B79452` |
 | `BLA` | Main EN BO | `Shades Hub 2S` (`192.168.1.147`) | `89EA5959` | `40B79452` |
 
@@ -62,7 +63,14 @@ No literal ASCII blind IDs (`JBQ`, `JZC`, `BAI`, ...) or `int32` hub IDs (`10487
   - `15:32:47.8`: `42D1 sb=106`, `12E2` trailer `00 1E B4` (`7860`)
   - `15:32:48.2`: `42D1 sb=108`, `12E2` trailer `20 1D 9D` (`7581`, `-279`)
   - `15:32:48.5`: `42D1 sb=110`, `12E2` trailer `20 1C 7C` (`7292`, `-289`)
-- All `Shades Hub 1S` motion commands (`move_down`, `move_stop`, `move_up`, `move_to`) sent `12 E1` `LEN=18` with randomized bytes `2..17` on every retry (no fixed 3-byte trailer like `LEN=17`).
+- **`12 E2` (`LEN=21`) trailer decoded byte-for-byte:**
+  - `payload[18]` = `motion_flags` (`0x00` stopped, `0x20` moving)
+  - `payload[19]` = `closed_percent` (`0..100`: `0x00`=0%, `0x1C`=28%, `0x1D`=29%, `0x1E`=30%, `0x64`=100%)
+  - `payload[20]` = `tilt_degrees` (`0..180°`: `0x00`=0°, `0x7C`=124°, `0x9D`=157°, `0xB4`=180°)
+- Confirmed on `JBQ` (Dining N, `21ACF1A6`, controller `6C934D3C`) via handheld remote:
+  - Closed limit: `12E2 ... 00 64 B4` (`100%`, `180°`) → `42C1 6C934D3C -> 21ACF1A6`
+  - Open limit: `12E2 ... 00 00 00` (`0%`, `0°`) → `42C1 6C934D3C -> 21ACF1A6`
+- Handheld remote repeats (`12 C1`, 15–20 packets per press) randomize bytes `2..17` on every repeat, while the repeater (`15 C1`, 3×) replays the exact first packet.
 
 ### Periodic Polling Cycle (Full 1-Hour Idle Survey)
 - **Totals:** `1,345` bursts (`1,267` decoded; `1,187` with `SYNC=2DD42DD4`): `681` command (`342× 12E1`, `339× 15E1`), `103× 12E2`, `204` status (`102× 42D1`, `102× 45D1`), `199` ACK (`103× 42C1`, `96× 45C1`), `158` unknown/truncated.

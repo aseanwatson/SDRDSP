@@ -78,12 +78,15 @@ Promoted ARC Pulse2 frame fields:
 | Field | Description |
 |---|---|
 | `header_hex` | First 2 payload bytes (e.g. `12E1`, `15E1`, `42D1`, `45D1`, `42C1`, `45C1`) |
-| `frame_type` | `command` (`12E1`/`15E1`), `command_ext` (`12E2`/`15E2`), `status` (`42D1`/`45D1`), or `ack` (`42C1`/`45C1`) |
+| `frame_type` | `command` (`12E1`/`15E1`), `telemetry` (`12E2`/`15E2`), `remote` (`12C1`/`15C1`), `status` (`42D1`/`45D1`), or `ack` (`42C1`/`45C1`) |
 | `hop` / `is_repeater` | From low nibble of `byte[0]`: `2` → hop `0` (`false`), `5` → hop `1` (`true`, repeater echo) |
 | `src_addr` / `dst_addr` | Clear 32-bit addresses on `status` and `ack` frames (bytes `2..5` and `6..9`) |
 | `status_flags` | Bytes `10..12` on `status` and `ack` frames (typically `000100`) |
 | `status_byte` | Trailing byte `13` (integer) on `status` frames |
 | `command_trailer` | Last 3 bytes on 17-byte `command` frames (e.g. `050120`, `050208`) |
+| `motion_flags` | Byte `18` (hex) on 21-byte `telemetry` frames (`00` stopped, `20` moving) |
+| `closed_percent` | Byte `19` (`0..100`) on 21-byte `telemetry` frames |
+| `tilt_degrees` | Byte `20` (`0..180°`) on 21-byte `telemetry` frames |
 
 ### Tests & Self-Contained Raspberry Pi Build
 

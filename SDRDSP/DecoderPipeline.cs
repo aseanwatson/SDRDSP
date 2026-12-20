@@ -28,92 +28,181 @@ public sealed record DecoderOptions
     public bool Verbose { get; init; } = false;
 }
 
-public sealed record ArcPulse2FrameInfo(
-    string? HeaderHex,
-    string? FrameType,
-    int? Hop,
-    bool? IsRepeater,
-    string? SrcAddr,
-    string? DstAddr,
-    string? StatusFlags,
-    int? StatusByte,
-    string? CommandTrailer)
-{
-    public static ArcPulse2FrameInfo Parse(ReadOnlySpan<byte> payload)
-    {
-        if (payload.Length < 2)
-            return new ArcPulse2FrameInfo(null, null, null, null, null, null, null, null, null);
+public sealed record RfInfo(
+    [property: JsonPropertyName("peak_rssi_db")] double PeakRssiDb,
+    [property: JsonPropertyName("snr_db")] double SnrDb,
+    [property: JsonPropertyName("cfo_hz")] double CfoHz,
+    [property: JsonPropertyName("sample_count")] int SampleCount,
+    [property: JsonPropertyName("sample_rate")] double SampleRate,
+    [property: JsonPropertyName("preamble_bits")] int PreambleBits,
+    [property: JsonPropertyName("polarity_inverted")] bool PolarityInverted);
 
-        byte b0 = payload[0];
-        byte b1 = payload[1];
+public sealed record RawPacket(
+    [property: JsonPropertyName("sync_word")] string SyncWord,
+    [property: JsonPropertyName("sync_matches_expected")] bool SyncMatchesExpected,
+    [property: JsonPropertyName("length_byte")] int LengthByte,
+    [property: JsonPropertyName("payload_hex")] string PayloadHex,
+    [property: JsonPropertyName("crc_hex")] string CrcHex,
+    [property: JsonPropertyName("crc_ok")] bool CrcOk,
+    [property: JsonPropertyName("raw_hex_after_preamble")] string RawHexAfterPreamble);
+
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "frame_type")]
+[JsonDerivedType(typeof(CommandFrameInfo), "command")]
+[JsonDerivedType(typeof(TelemetryFrameInfo), "telemetry")]
+[JsonDerivedType(typeof(RemoteFrameInfo), "remote")]
+[JsonDerivedType(typeof(StatusFrameInfo), "status")]
+[JsonDerivedType(typeof(AckFrameInfo), "ack")]
+[JsonDerivedType(typeof(UnknownFrameInfo), "unknown")]
+public abstract record ArcPulse2FrameInfo(
+    [property: JsonPropertyName("header_hex")] string? HeaderHex,
+    [property: JsonPropertyName("hop")] int? Hop,
+    [property: JsonPropertyName("is_repeater")] bool? IsRepeater)
+{
+    public static ArcPulse2FrameInfo Parse(ReadOnlySpan<byte> payload) =>
+        (ArcPulse2FrameInfo?)CommandFrameInfo.TryParse(payload)
+        ?? (ArcPulse2FrameInfo?)TelemetryFrameInfo.TryParse(payload)
+        ?? (ArcPulse2FrameInfo?)RemoteFrameInfo.TryParse(payload)
+        ?? (ArcPulse2FrameInfo?)StatusFrameInfo.TryParse(payload)
+        ?? (ArcPulse2FrameInfo?)AckFrameInfo.TryParse(payload)
+        ?? UnknownFrameInfo.FromPayload(payload);
+
+    protected static (string Header, int? Hop, bool? IsRepeater) ParseCommon(ReadOnlySpan<byte> payload)
+    {
         string header = Convert.ToHexString(payload[..2]);
-        int lowNibble = b0 & 0x0F;
-        int? hop = lowNibble switch
+        int? hop = (payload[0] & 0x0F) switch
         {
             2 => 0,
             5 => 1,
             _ => null,
         };
-        bool? isRepeater = hop.HasValue ? hop.Value > 0 : null;
+        return (header, hop, hop.HasValue ? hop.Value > 0 : null);
+    }
+}
 
-        string? frameType = (b0, b1) switch
+public sealed record CommandFrameInfo(
+    string? HeaderHex,
+    int? Hop,
+    bool? IsRepeater,
+    [property: JsonPropertyName("command_trailer")] string? CommandTrailer)
+    : ArcPulse2FrameInfo(HeaderHex, Hop, IsRepeater)
+{
+    public static CommandFrameInfo? TryParse(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 2 || (payload[0], payload[1]) is not ((0x12, 0xE1) or (0x15, 0xE1)))
+            return null;
+        var (header, hop, isRepeater) = ParseCommon(payload);
+        string? trailer = payload.Length == 17 ? Convert.ToHexString(payload.Slice(14, 3)) : null;
+        return new CommandFrameInfo(header, hop, isRepeater, trailer);
+    }
+}
+
+public sealed record TelemetryFrameInfo(
+    string? HeaderHex,
+    int? Hop,
+    bool? IsRepeater,
+    [property: JsonPropertyName("motion_flags")] string? MotionFlags,
+    [property: JsonPropertyName("closed_percent")] int? ClosedPercent,
+    [property: JsonPropertyName("tilt_degrees")] int? TiltDegrees)
+    : ArcPulse2FrameInfo(HeaderHex, Hop, IsRepeater)
+{
+    public static TelemetryFrameInfo? TryParse(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 2 || (payload[0], payload[1]) is not ((0x12, 0xE2) or (0x15, 0xE2)))
+            return null;
+        var (header, hop, isRepeater) = ParseCommon(payload);
+        string? motionFlags = null;
+        int? closedPercent = null;
+        int? tiltDegrees = null;
+        if (payload.Length == 21)
         {
-            (0x12, 0xE1) or (0x15, 0xE1) => "command",
-            (0x12, 0xE2) or (0x15, 0xE2) => "command_ext",
-            (0x42, 0xD1) or (0x45, 0xD1) => "status",
-            (0x42, 0xC1) or (0x45, 0xC1) => "ack",
-            _ => null,
-        };
-
-        string? src = null;
-        string? dst = null;
-        string? statusFlags = null;
-        int? statusByte = null;
-        string? cmdTrailer = null;
-
-        if (frameType is "status" or "ack" && payload.Length >= 10)
-        {
-            src = Convert.ToHexString(payload.Slice(2, 4));
-            dst = Convert.ToHexString(payload.Slice(6, 4));
-            if (payload.Length >= 13)
-                statusFlags = Convert.ToHexString(payload.Slice(10, 3));
-            if (frameType == "status" && payload.Length >= 14)
-                statusByte = payload[13];
+            motionFlags = payload[18].ToString("X2");
+            closedPercent = payload[19];
+            tiltDegrees = payload[20];
         }
-        else if (frameType == "command" && payload.Length == 17)
-        {
-            cmdTrailer = Convert.ToHexString(payload.Slice(14, 3));
-        }
+        return new TelemetryFrameInfo(header, hop, isRepeater, motionFlags, closedPercent, tiltDegrees);
+    }
+}
 
-        return new ArcPulse2FrameInfo(header, frameType, hop, isRepeater, src, dst, statusFlags, statusByte, cmdTrailer);
+public sealed record RemoteFrameInfo(
+    string? HeaderHex,
+    int? Hop,
+    bool? IsRepeater)
+    : ArcPulse2FrameInfo(HeaderHex, Hop, IsRepeater)
+{
+    public static RemoteFrameInfo? TryParse(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 2 || (payload[0], payload[1]) is not ((0x12, 0xC1) or (0x15, 0xC1)))
+            return null;
+        var (header, hop, isRepeater) = ParseCommon(payload);
+        return new RemoteFrameInfo(header, hop, isRepeater);
+    }
+}
+
+public sealed record StatusFrameInfo(
+    string? HeaderHex,
+    int? Hop,
+    bool? IsRepeater,
+    [property: JsonPropertyName("src_addr")] string? SrcAddr,
+    [property: JsonPropertyName("dst_addr")] string? DstAddr,
+    [property: JsonPropertyName("status_flags")] string? StatusFlags,
+    [property: JsonPropertyName("status_byte")] int? StatusByte)
+    : ArcPulse2FrameInfo(HeaderHex, Hop, IsRepeater)
+{
+    public static StatusFrameInfo? TryParse(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 10 || (payload[0], payload[1]) is not ((0x42, 0xD1) or (0x45, 0xD1)))
+            return null;
+        var (header, hop, isRepeater) = ParseCommon(payload);
+        string src = Convert.ToHexString(payload.Slice(2, 4));
+        string dst = Convert.ToHexString(payload.Slice(6, 4));
+        string? flags = payload.Length >= 13 ? Convert.ToHexString(payload.Slice(10, 3)) : null;
+        int? statusByte = payload.Length >= 14 ? payload[13] : null;
+        return new StatusFrameInfo(header, hop, isRepeater, src, dst, flags, statusByte);
+    }
+}
+
+public sealed record AckFrameInfo(
+    string? HeaderHex,
+    int? Hop,
+    bool? IsRepeater,
+    [property: JsonPropertyName("src_addr")] string? SrcAddr,
+    [property: JsonPropertyName("dst_addr")] string? DstAddr,
+    [property: JsonPropertyName("status_flags")] string? StatusFlags)
+    : ArcPulse2FrameInfo(HeaderHex, Hop, IsRepeater)
+{
+    public static AckFrameInfo? TryParse(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 10 || (payload[0], payload[1]) is not ((0x42, 0xC1) or (0x45, 0xC1)))
+            return null;
+        var (header, hop, isRepeater) = ParseCommon(payload);
+        string src = Convert.ToHexString(payload.Slice(2, 4));
+        string dst = Convert.ToHexString(payload.Slice(6, 4));
+        string? flags = payload.Length >= 13 ? Convert.ToHexString(payload.Slice(10, 3)) : null;
+        return new AckFrameInfo(header, hop, isRepeater, src, dst, flags);
+    }
+}
+
+public sealed record UnknownFrameInfo(
+    string? HeaderHex,
+    int? Hop,
+    bool? IsRepeater)
+    : ArcPulse2FrameInfo(HeaderHex, Hop, IsRepeater)
+{
+    public static UnknownFrameInfo FromPayload(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 2)
+            return new UnknownFrameInfo(null, null, null);
+        var (header, hop, isRepeater) = ParseCommon(payload);
+        return new UnknownFrameInfo(header, hop, isRepeater);
     }
 }
 
 public sealed record DecodedPacket(
     [property: JsonPropertyName("burst_index")] int BurstIndex,
-    [property: JsonPropertyName("timestamp_s")] double TimestampSeconds,
-    [property: JsonPropertyName("duration_ms")] double DurationMs,
-    [property: JsonPropertyName("peak_rssi_db")] double PeakRssiDb,
-    [property: JsonPropertyName("snr_db")] double SnrDb,
-    [property: JsonPropertyName("cfo_hz")] double CfoHz,
-    [property: JsonPropertyName("preamble_bits")] int PreambleBits,
-    [property: JsonPropertyName("polarity_inverted")] bool PolarityInverted,
-    [property: JsonPropertyName("sync_word")] string SyncWord,
-    [property: JsonPropertyName("sync_matches_expected")] bool SyncMatchesExpected,
-    [property: JsonPropertyName("length_byte")] int LengthByte,
-    [property: JsonPropertyName("payload_hex")] string PayloadHex,
-    [property: JsonPropertyName("header_hex")] string? HeaderHex,
-    [property: JsonPropertyName("frame_type")] string? FrameType,
-    [property: JsonPropertyName("hop")] int? Hop,
-    [property: JsonPropertyName("is_repeater")] bool? IsRepeater,
-    [property: JsonPropertyName("src_addr")] string? SrcAddr,
-    [property: JsonPropertyName("dst_addr")] string? DstAddr,
-    [property: JsonPropertyName("status_flags")] string? StatusFlags,
-    [property: JsonPropertyName("status_byte")] int? StatusByte,
-    [property: JsonPropertyName("command_trailer")] string? CommandTrailer,
-    [property: JsonPropertyName("crc_hex")] string CrcHex,
-    [property: JsonPropertyName("crc_ok")] bool CrcOk,
-    [property: JsonPropertyName("raw_hex_after_preamble")] string RawHexAfterPreamble);
+    [property: JsonPropertyName("start_sample")] long StartSample,
+    [property: JsonPropertyName("rf")] RfInfo Rf,
+    [property: JsonPropertyName("raw")] RawPacket Raw,
+    [property: JsonPropertyName("frame")] ArcPulse2FrameInfo Frame);
 
 public sealed record DecoderResult(
     int InputSamples,
@@ -259,7 +348,7 @@ public sealed class DecoderPipeline
                 decI.AsSpan(start, len),
                 decQ.AsSpan(start, len),
                 idx,
-                start / fsDec,
+                start,
                 peakDb,
                 snrDb,
                 options,
@@ -276,7 +365,7 @@ public sealed class DecoderPipeline
         ReadOnlySpan<float> decI,
         ReadOnlySpan<float> decQ,
         int burstIndex,
-        double timestampSeconds,
+        long startSample,
         float peakDb,
         float snrDb,
         DecoderOptions options,
@@ -339,46 +428,38 @@ public sealed class DecoderPipeline
         if (frame is null)
         {
             log?.WriteLine(
-                $"  Burst #{burstIndex}: t={timestampSeconds:F4}s dur={len / fsDec * 1e3:F2}ms " +
+                $"  Burst #{burstIndex}: sample={startSample} count={len} @{fsDec:F0}Hz " +
                 $"SNR={snrDb:F1} dB CFO={cfoHz:+0;-0} Hz syms={syms.Length} -> no preamble");
             return null;
         }
 
         string syncHex = Convert.ToHexString(frame.SyncBytes);
         bool syncMatch = frame.SyncBytes.AsSpan().SequenceEqual(expectedSync);
-        var info = ArcPulse2FrameInfo.Parse(frame.Payload);
-        var pkt = new DecodedPacket(
-            BurstIndex: burstIndex,
-            TimestampSeconds: Math.Round(timestampSeconds, 6),
-            DurationMs: Math.Round(len / fsDec * 1e3, 3),
+        var rf = new RfInfo(
             PeakRssiDb: Math.Round(peakDb, 2),
             SnrDb: Math.Round(snrDb, 2),
             CfoHz: Math.Round(cfoHz, 1),
+            SampleCount: len,
+            SampleRate: fsDec,
             PreambleBits: frame.PreambleBits,
-            PolarityInverted: frame.Inverted,
+            PolarityInverted: frame.Inverted);
+        var raw = new RawPacket(
             SyncWord: syncHex,
             SyncMatchesExpected: syncMatch,
             LengthByte: frame.LengthByte,
             PayloadHex: Convert.ToHexString(frame.Payload),
-            HeaderHex: info.HeaderHex,
-            FrameType: info.FrameType,
-            Hop: info.Hop,
-            IsRepeater: info.IsRepeater,
-            SrcAddr: info.SrcAddr,
-            DstAddr: info.DstAddr,
-            StatusFlags: info.StatusFlags,
-            StatusByte: info.StatusByte,
-            CommandTrailer: info.CommandTrailer,
             CrcHex: Convert.ToHexString(frame.CrcBytes),
             CrcOk: frame.CrcOk,
             RawHexAfterPreamble: Convert.ToHexString(frame.RawAfter));
+        var frameInfo = ArcPulse2FrameInfo.Parse(frame.Payload);
+        var pkt = new DecodedPacket(burstIndex, startSample, rf, raw, frameInfo);
 
         log?.WriteLine(
-            $"  Burst #{burstIndex}: t={pkt.TimestampSeconds:F4}s dur={pkt.DurationMs:F2}ms " +
-            $"SNR={pkt.SnrDb:F1} dB CFO={pkt.CfoHz:+0;-0} Hz pre={pkt.PreambleBits}b " +
-            $"inv={(pkt.PolarityInverted ? 1 : 0)} SYNC={pkt.SyncWord}{(pkt.SyncMatchesExpected ? "*" : "")} " +
-            $"LEN={pkt.LengthByte} PAYLOAD={pkt.PayloadHex} " +
-            $"CRC={pkt.CrcHex}({(pkt.CrcOk ? "OK" : "FAIL")})");
+            $"  Burst #{burstIndex}: sample={pkt.StartSample} count={rf.SampleCount} @{rf.SampleRate:F0}Hz " +
+            $"SNR={rf.SnrDb:F1} dB CFO={rf.CfoHz:+0;-0} Hz pre={rf.PreambleBits}b " +
+            $"inv={(rf.PolarityInverted ? 1 : 0)} SYNC={raw.SyncWord}{(raw.SyncMatchesExpected ? "*" : "")} " +
+            $"LEN={raw.LengthByte} PAYLOAD={raw.PayloadHex} " +
+            $"CRC={raw.CrcHex}({(raw.CrcOk ? "OK" : "FAIL")})");
         return pkt;
     }
 
