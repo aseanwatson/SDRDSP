@@ -67,7 +67,7 @@ Captures continuously from the RTL-SDR via `RtlSdrManager` until `Ctrl+C` (or `-
 9. **Bit slicing**
 10. **Preamble detection** (alternating run, default `>= 16` bits)
 11. **Sync word decode** (4 bytes, unfiltered; `--expected-sync` defaults to `2DD42DD4`)
-12. **Payload & CRC-16-CCITT decode** (1-byte length field + payload + trailing 2-byte CRC)
+12. **Payload & CRC-16/IBM decode** (1-byte length field + payload + trailing big-endian 2-byte CRC-16/IBM, `poly=0x8005`, `seed=0xFFFF`, payload only)
 
 ### JSONL Output Fields
 

@@ -23,7 +23,7 @@ public sealed class DecoderPipelineTests
         body[0] = (byte)payload.Length;
         payload.CopyTo(body, 1);
 
-        ushort crc = DecoderPipeline.Crc16Ccitt(body);
+        ushort crc = PacketFramer.Crc16Ibm(payload);
         byte[] crcBytes = new byte[2];
         BinaryPrimitives.WriteUInt16BigEndian(crcBytes, crc);
 
@@ -228,6 +228,13 @@ public sealed class DecoderPipelineTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new DecoderOptions { DcPole = 1.0f }.Validate());
         Assert.Throws<ArgumentException>(() => new DecoderOptions { SnrOnDb = 5, SnrOffDb = 10 }.Validate());
         Assert.Throws<ArgumentOutOfRangeException>(() => new DecoderOptions { LpfCutoffHz = 600_000, SampleRate = 1_000_000 }.Validate());
+    }
+
+    [Fact]
+    public void PacketFramer_ValidatesRealCapturedCrc16IbmFrames()
+    {
+        Assert.Equal(0xA280, PacketFramer.Crc16Ibm(Convert.FromHexString("45D145E50C8E40B794520001004A")));
+        Assert.Equal(0x7034, PacketFramer.Crc16Ibm(Convert.FromHexString("12E28995EC18321A7134F498703DD79201840064B4")));
     }
 
     private static float[] GaussianApprox(float[] input, float sigmaSamples)

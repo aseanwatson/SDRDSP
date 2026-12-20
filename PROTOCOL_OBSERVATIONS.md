@@ -141,6 +141,6 @@ Two `42 D1` packets are sent per poll cycle:
    - `732F569E` → candidate `NOC` (Main E BO)
    - `46423BE3`, `45E50C8E`, `D5A795A9`, `83EC7C3A`, `21ACF1A6`, `45EACB78` → unassigned (`FRM`, `KVX`, `OHH`, `RNW`, `JBQ`, `JLK`, etc.)
 
-7. **CRC-16 mismatch on decoded frames:**
-   - Every decoded frame currently reports `crc_ok: false` using `CRC-16-CCITT` (`poly=0x1021`, `seed=0xFFFF`).
-   - *Test:* Check whether the Si4463 CRC (`PKT_CRC_CONFIG=0x04`) uses a different seed (`0x0000` / `0xFFFFFF`), bit-order/reflection, or excludes the length byte, and verify against the known `HELLO_SI4463` closed-loop capture.
+7. **CRC-16 — *solved*.**
+   - Validated **1,282 / 1,284 (99.84%)** real captured frames (`survey_1h` + `remote_dining`) with unreflected **CRC-16/IBM** (`poly=0x8005`, `seed=0xFFFF`, `xorout=0x0000`, **big-endian**, **Field 2 payload only — excludes the length byte**).
+   - Matches Si4463 `PKT_CRC_CONFIG=0x04` (IBM-16), `PKT_CRC_SEED=0xFFFF`, `PKT_FIELD_1_CRC_CONFIG=0x80` (`CRC_START`), and `PKT_FIELD_2_CRC_CONFIG=0x2A`.

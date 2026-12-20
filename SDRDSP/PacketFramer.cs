@@ -84,10 +84,9 @@ public static class PacketFramer
                 bool crcOk = false;
                 if (crcLen == 2)
                 {
-                    ushort calc = Crc16Ccitt(rawAfter.AsSpan(0, 1 + pktLen));
+                    ushort calc = Crc16Ibm(payload);
                     ushort rxBe = BinaryPrimitives.ReadUInt16BigEndian(crcBytes);
-                    ushort rxLe = BinaryPrimitives.ReadUInt16LittleEndian(crcBytes);
-                    crcOk = calc == rxBe || calc == rxLe;
+                    crcOk = calc == rxBe;
                 }
                 int sliceLen = Math.Min(rawAfter.Length, 1 + pktLen + 2);
                 return new FrameResult(preLen, inverted, syncBytes, pktLen, payload, crcBytes, crcOk, rawAfter.AsSpan(0, sliceLen).ToArray());
@@ -160,8 +159,8 @@ public static class PacketFramer
         return result;
     }
 
-    /// <summary>Computes CRC-16-CCITT over <paramref name="data"/> using the specified seed and polynomial.</summary>
-    public static ushort Crc16Ccitt(ReadOnlySpan<byte> data, ushort seed = 0xFFFF, ushort poly = 0x1021)
+    /// <summary>Computes unreflected CRC-16/IBM (Si446x <c>PKT_CRC_CONFIG=0x04</c>) over <paramref name="data"/> using seed <c>0xFFFF</c> and polynomial <c>0x8005</c>.</summary>
+    public static ushort Crc16Ibm(ReadOnlySpan<byte> data, ushort seed = 0xFFFF, ushort poly = 0x8005)
     {
         ushort crc = seed;
         foreach (byte b in data)
@@ -172,4 +171,8 @@ public static class PacketFramer
         }
         return crc;
     }
+
+    /// <summary>Computes CRC-16-CCITT over <paramref name="data"/> using the specified seed and polynomial.</summary>
+    public static ushort Crc16Ccitt(ReadOnlySpan<byte> data, ushort seed = 0xFFFF, ushort poly = 0x1021) =>
+        Crc16Ibm(data, seed, poly);
 }
