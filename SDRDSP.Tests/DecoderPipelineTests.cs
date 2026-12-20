@@ -91,6 +91,36 @@ public sealed class DecoderPipelineTests
         Assert.True(pkt.CrcOk);
     }
 
+    [Fact]
+    public void ArcPulse2FrameInfo_ParsesStatusAckAndCommandFrames()
+    {
+        var status = ArcPulse2FrameInfo.Parse(Convert.FromHexString("45D1AF33197C40B7945200010060"));
+        Assert.Equal("45D1", status.HeaderHex);
+        Assert.Equal("status", status.FrameType);
+        Assert.Equal(1, status.Hop);
+        Assert.True(status.IsRepeater);
+        Assert.Equal("AF33197C", status.SrcAddr);
+        Assert.Equal("40B79452", status.DstAddr);
+        Assert.Equal("000100", status.StatusFlags);
+        Assert.Equal(0x60, status.StatusByte);
+        Assert.Null(status.CommandTrailer);
+
+        var ack = ArcPulse2FrameInfo.Parse(Convert.FromHexString("42C1022D45B4D63BCEEF000100"));
+        Assert.Equal("ack", ack.FrameType);
+        Assert.Equal(0, ack.Hop);
+        Assert.False(ack.IsRepeater);
+        Assert.Equal("022D45B4", ack.SrcAddr);
+        Assert.Equal("D63BCEEF", ack.DstAddr);
+        Assert.Null(ack.StatusByte);
+
+        var cmd = ArcPulse2FrameInfo.Parse(Convert.FromHexString("15E1911E4928C327E803A4A62B63050120"));
+        Assert.Equal("command", cmd.FrameType);
+        Assert.Equal(1, cmd.Hop);
+        Assert.True(cmd.IsRepeater);
+        Assert.Equal("050120", cmd.CommandTrailer);
+        Assert.Null(cmd.SrcAddr);
+    }
+
     private static float[] GaussianApprox(float[] input, float sigmaSamples)
     {
         int half = Math.Max(1, (int)Math.Ceiling(3 * sigmaSamples));

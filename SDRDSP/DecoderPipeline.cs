@@ -28,6 +28,67 @@ public sealed record DecoderOptions
     public bool Verbose { get; init; } = false;
 }
 
+public sealed record ArcPulse2FrameInfo(
+    string? HeaderHex,
+    string? FrameType,
+    int? Hop,
+    bool? IsRepeater,
+    string? SrcAddr,
+    string? DstAddr,
+    string? StatusFlags,
+    int? StatusByte,
+    string? CommandTrailer)
+{
+    public static ArcPulse2FrameInfo Parse(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 2)
+            return new ArcPulse2FrameInfo(null, null, null, null, null, null, null, null, null);
+
+        byte b0 = payload[0];
+        byte b1 = payload[1];
+        string header = Convert.ToHexString(payload[..2]);
+        int lowNibble = b0 & 0x0F;
+        int? hop = lowNibble switch
+        {
+            2 => 0,
+            5 => 1,
+            _ => null,
+        };
+        bool? isRepeater = hop.HasValue ? hop.Value > 0 : null;
+
+        string? frameType = (b0, b1) switch
+        {
+            (0x12, 0xE1) or (0x15, 0xE1) => "command",
+            (0x12, 0xE2) or (0x15, 0xE2) => "command_ext",
+            (0x42, 0xD1) or (0x45, 0xD1) => "status",
+            (0x42, 0xC1) or (0x45, 0xC1) => "ack",
+            _ => null,
+        };
+
+        string? src = null;
+        string? dst = null;
+        string? statusFlags = null;
+        int? statusByte = null;
+        string? cmdTrailer = null;
+
+        if (frameType is "status" or "ack" && payload.Length >= 10)
+        {
+            src = Convert.ToHexString(payload.Slice(2, 4));
+            dst = Convert.ToHexString(payload.Slice(6, 4));
+            if (payload.Length >= 13)
+                statusFlags = Convert.ToHexString(payload.Slice(10, 3));
+            if (frameType == "status" && payload.Length >= 14)
+                statusByte = payload[13];
+        }
+        else if (frameType == "command" && payload.Length == 17)
+        {
+            cmdTrailer = Convert.ToHexString(payload.Slice(14, 3));
+        }
+
+        return new ArcPulse2FrameInfo(header, frameType, hop, isRepeater, src, dst, statusFlags, statusByte, cmdTrailer);
+    }
+}
+
 public sealed record DecodedPacket(
     [property: JsonPropertyName("burst_index")] int BurstIndex,
     [property: JsonPropertyName("timestamp_s")] double TimestampSeconds,
@@ -41,6 +102,15 @@ public sealed record DecodedPacket(
     [property: JsonPropertyName("sync_matches_expected")] bool SyncMatchesExpected,
     [property: JsonPropertyName("length_byte")] int LengthByte,
     [property: JsonPropertyName("payload_hex")] string PayloadHex,
+    [property: JsonPropertyName("header_hex")] string? HeaderHex,
+    [property: JsonPropertyName("frame_type")] string? FrameType,
+    [property: JsonPropertyName("hop")] int? Hop,
+    [property: JsonPropertyName("is_repeater")] bool? IsRepeater,
+    [property: JsonPropertyName("src_addr")] string? SrcAddr,
+    [property: JsonPropertyName("dst_addr")] string? DstAddr,
+    [property: JsonPropertyName("status_flags")] string? StatusFlags,
+    [property: JsonPropertyName("status_byte")] int? StatusByte,
+    [property: JsonPropertyName("command_trailer")] string? CommandTrailer,
     [property: JsonPropertyName("crc_hex")] string CrcHex,
     [property: JsonPropertyName("crc_ok")] bool CrcOk,
     [property: JsonPropertyName("raw_hex_after_preamble")] string RawHexAfterPreamble);
@@ -276,6 +346,7 @@ public sealed class DecoderPipeline
 
         string syncHex = Convert.ToHexString(frame.SyncBytes);
         bool syncMatch = frame.SyncBytes.AsSpan().SequenceEqual(expectedSync);
+        var info = ArcPulse2FrameInfo.Parse(frame.Payload);
         var pkt = new DecodedPacket(
             BurstIndex: burstIndex,
             TimestampSeconds: Math.Round(timestampSeconds, 6),
@@ -289,6 +360,15 @@ public sealed class DecoderPipeline
             SyncMatchesExpected: syncMatch,
             LengthByte: frame.LengthByte,
             PayloadHex: Convert.ToHexString(frame.Payload),
+            HeaderHex: info.HeaderHex,
+            FrameType: info.FrameType,
+            Hop: info.Hop,
+            IsRepeater: info.IsRepeater,
+            SrcAddr: info.SrcAddr,
+            DstAddr: info.DstAddr,
+            StatusFlags: info.StatusFlags,
+            StatusByte: info.StatusByte,
+            CommandTrailer: info.CommandTrailer,
             CrcHex: Convert.ToHexString(frame.CrcBytes),
             CrcOk: frame.CrcOk,
             RawHexAfterPreamble: Convert.ToHexString(frame.RawAfter));
