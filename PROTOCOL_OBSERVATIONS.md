@@ -165,3 +165,102 @@ Two `42 D1` packets are sent per poll cycle:
 7. **CRC-16 — *solved*.**
    - Validated **1,282 / 1,284 (99.84%)** real captured frames (`survey_1h` + `remote_dining`) with unreflected **CRC-16/IBM** (`poly=0x8005`, `seed=0xFFFF`, `xorout=0x0000`, **big-endian**, **Field 2 payload only — excludes the length byte**).
    - Matches Si4463 `PKT_CRC_CONFIG=0x04` (IBM-16), `PKT_CRC_SEED=0xFFFF`, `PKT_FIELD_1_CRC_CONFIG=0x80` (`CRC_START`), and `PKT_FIELD_2_CRC_CONFIG=0x2A`.
+
+---
+
+## 3. Packet Field Reference (By Frame Type & Length)
+
+All offsets below are **0-based into Field 2 (`payload`)**. On the air, every frame is wrapped as:
+
+| Region | Offset | Length | Value / Meaning |
+|---|---:|---:|---|
+| `sync_word` | — | 4 | Constant `2D D4 2D D4` (hub SPI `SYNC_BITS = B4 2B B4 2B`, bit-reversed) |
+| `length_byte` | — | 1 | Field 2 byte length (`13`–`21`); excluded from CRC |
+| `payload` | `0` | `length_byte` | Frame body detailed below |
+| `crc16` | — | 2 | Unreflected CRC-16/IBM, big-endian, over `payload[0..length_byte-1]` |
+
+### `02 E1` — Hub Beacon / Boot Frame (`LEN = 14`, `n = 2` in `~/survey/manifest.json`)
+Sample: `02E100006C934D3C000000000001` (seen around `1N` hub reboot)
+| Field (inferred) | Offset | Length | Value |
+|---|---:|---:|---|
+| `frame_hdr` | 0 | 2 | `02 E1` (`byte[0]` nibble `2` = hop 0) |
+| `reserved_0` | 2 | 2 | `00 00` |
+| `controller_addr` | 4 | 4 | 32-bit hub/controller address (e.g. `6C 93 4D 3C` = `1N`) |
+| `reserved_1` | 8 | 5 | `00 00 00 00 00` |
+| `flags_or_type` | 13 | 1 | `01` |
+
+### `12 C1` / `15 C1` — Handheld Remote Command (`LEN = 18`)
+Sample: `12C101771E5F0D09B9B49E44E8B40E191508`
+| Field (inferred) | Offset | Length | Value |
+|---|---:|---:|---|
+| `frame_hdr` | 0 | 2 | `12 C1` (hop 0) / `15 C1` (hop 1 repeater) |
+| `opaque_body` | 2 | 16 | Randomized/encrypted per TX; repeater (`15 C1`) echoes exact bytes |
+
+### `12 E1` / `15 E1` — Command / Poll (`LEN = 17`)
+Sample: `12E146FA2AC7F2C593397AEF778F050208`
+| Field (inferred) | Offset | Length | Value |
+|---|---:|---:|---|
+| `frame_hdr` | 0 | 2 | `12 E1` (hop 0) / `15 E1` (hop 1 repeater) |
+| `opaque_body` | 2 | 12 | Randomized/encrypted per TX; repeater echoes exact bytes |
+| `trailer_tag` | 14 | 1 | Constant `05` |
+| `trailer_flags` | 15 | 2 | Observed: `04 02`, `02 08`, `01 20` (routing/poll/command metadata) |
+
+### `12 E1` / `15 E1` — Command / Poll (`LEN = 18`)
+Sample: `12E1DEC38A340FCD71D06CF042474A9DC48F`
+| Field (inferred) | Offset | Length | Value |
+|---|---:|---:|---|
+| `frame_hdr` | 0 | 2 | `12 E1` (hop 0) / `15 E1` (hop 1 repeater) |
+| `opaque_body` | 2 | 16 | Randomized/encrypted per TX; repeater echoes exact bytes |
+
+### `12 E1` / `15 E1` — Command / Poll (`LEN = 19`)
+Sample: `12E1BC56A27E363DFE208A15CFA438E5CF1300`
+| Field (inferred) | Offset | Length | Value |
+|---|---:|---:|---|
+| `frame_hdr` | 0 | 2 | `12 E1` (hop 0) / `15 E1` (hop 1 repeater) |
+| `opaque_body` | 2 | 16 | Randomized/encrypted per TX; repeater echoes exact bytes |
+| `pad_or_flag` | 18 | 1 | Constant `00` |
+
+### `12 E1` / `15 E1` — Command / Poll (`LEN = 20`)
+Sample: `12E16D7225907A6CC8628FFDD7C0B75FED5A0000`
+| Field (inferred) | Offset | Length | Value |
+|---|---:|---:|---|
+| `frame_hdr` | 0 | 2 | `12 E1` (hop 0) / `15 E1` (hop 1 repeater) |
+| `opaque_body` | 2 | 16 | Randomized/encrypted per TX; repeater echoes exact bytes |
+| `pad_or_flags` | 18 | 2 | Constant `00 00` |
+
+### `12 E2` — Motor Frame (`LEN = 19`)
+Sample: `12E2D3FBA73B0D1C5DD909D822D96D16741530`
+| Field (inferred) | Offset | Length | Value |
+|---|---:|---:|---|
+| `frame_hdr` | 0 | 2 | `12 E2` (hop 0, motor → hub) |
+| `opaque_body` | 2 | 17 | Encrypted/nonce'd payload (no trailing `00` padding observed) |
+
+### `12 E2` / `15 E2` — Motor Telemetry (`LEN = 21`)
+Sample: `12E284BE5C412D1296701F3335D9056DBFE10064B4`
+| Field (inferred) | Offset | Length | Value |
+|---|---:|---:|---|
+| `frame_hdr` | 0 | 2 | `12 E2` (hop 0) / `15 E2` (hop 1 repeater, `n = 2`) |
+| `opaque_body` | 2 | 16 | Encrypted/nonce'd motor payload |
+| `motion_flags` | 18 | 1 | `0x00` stopped, `0x20` moving (also seen `0x10`) |
+| `closed_percent` | 19 | 1 | `0..100` (`0x00` = open, `0x64` = closed) |
+| `tilt_degrees` | 20 | 1 | `0..180°` (`0x00` = 0°, `0xB4` = 180°) |
+
+### `42 C1` / `45 C1` — ACK (`LEN = 13`, controller → motor)
+Sample: `42C16C934D3C45EACB78000100`
+| Field (inferred) | Offset | Length | Value |
+|---|---:|---:|---|
+| `frame_hdr` | 0 | 2 | `42 C1` (hop 0) / `45 C1` (hop 1 repeater) |
+| `src_addr` | 2 | 4 | 32-bit controller/hub address (`022D45B4`, `6C934D3C`, `40B79452`) |
+| `dst_addr` | 6 | 4 | 32-bit blind/motor node address |
+| `status_flags` | 10 | 3 | Constant `00 01 00` |
+
+### `42 D1` / `45 D1` — Status (`LEN = 14`, motor → controller)
+Sample: `42D1AF33197C40B7945200010032`
+| Field (inferred) | Offset | Length | Value |
+|---|---:|---:|---|
+| `frame_hdr` | 0 | 2 | `42 D1` (hop 0) / `45 D1` (hop 1 repeater) |
+| `src_addr` | 2 | 4 | 32-bit blind/motor node address |
+| `dst_addr` | 6 | 4 | 32-bit controller/hub address (`022D45B4`, `6C934D3C`, `40B79452`) |
+| `status_flags` | 10 | 3 | Constant `00 01 00` |
+| `status_byte` | 13 | 1 | Unsigned byte (`0..255`); does **not** track battery voltage (likely link/RSSI metric) |
+
