@@ -43,15 +43,37 @@ Sources:
   - Retransmits `42 D1` / `42 C1` **~20–27 ms** later.
 - **Hub retries** of `12 E1` change bytes `2..13` on every transmit (suggesting a rolling nonce/counter or encryption), while the repeater echoes the exact bytes it received.
 
+### Hub → 32-bit Controller Address Mappings
+Each controller address in `42 D1` / `42 C1` / `45 D1` / `45 C1` frames maps **1:1 to a single Pulse v2 hub** (verified across all 19 nodes in `~/survey/manifest.json`, 2026-12-26):
+| Hub | IP | Controller Addr | Node Count |
+|---|---|---|---:|
+| `Shades Hub 1S` | `192.168.1.9` | `022D45B4` | 6 / 6 |
+| `Shade Hub 1N` | `192.168.1.13` | `6C934D3C` | 4 / 4 |
+| `Shades Hub 2S` | `192.168.1.147` | `40B79452` | 9 / 9 |
+
 ### Confirmed Blind → 32-bit Address Mappings
-Confirmed via isolated `move + move-back` tests (`/tmp/rf_verify.jsonl`):
-| `aiopulse2` ID | Name | Hub | 32-bit Node Addr | Controller Addr |
-|---|---|---|---|---|
-| `8D9` | Sun E | `Shades Hub 1S` (`192.168.1.9`) | `D63BCEEF` | `022D45B4` |
-| `JZC` | Kit S | `Shade Hub 1N` (`192.168.1.13`) | `87098F15` | `022D45B4` |
-| `JBQ` | Dng N | `Shade Hub 1N` (`192.168.1.13`) | `21ACF1A6` | `6C934D3C` |
-| `BAI` | Main SW Solar | `Shades Hub 2S` (`192.168.1.147`) | `AF33197C` | `40B79452` |
-| `BLA` | Main EN BO | `Shades Hub 2S` (`192.168.1.147`) | `89EA5959` | `40B79452` |
+Confirmed via isolated `move + move-back` tests (`/tmp/rf_verify.jsonl`), handheld remote capture (`~/remote_dining`), and staggered same-position / move tests (`~/survey/manifest.json`, `~/confirm_addr.jsonl`, `~/jzc_moves.jsonl`):
+| `aiopulse2` ID | Name | Hub | Controller Addr | 32-bit Node Addr | Status |
+|---|---|---|---|---|---|
+| `W19` | Sun S | `Shades Hub 1S` (`192.168.1.9`) | `022D45B4` | `78025BF0` | confirmed |
+| `8D9` | Sun E | `Shades Hub 1S` (`192.168.1.9`) | `022D45B4` | `D63BCEEF` | confirmed |
+| `HT4` | Dining Room E | `Shades Hub 1S` (`192.168.1.9`) | `022D45B4` | `7A19DC6D` | confirmed (`42C1`/`45C1` ACK at `04:28:04.975`) |
+| `JLK` | Living E | `Shades Hub 1S` (`192.168.1.9`) | `022D45B4` | `87098F15` | confirmed (`42C1`/`45C1` ACK at `04:28:13.072`; previously misattributed to `JZC`) |
+| `SHN` | Living WS | `Shades Hub 1S` (`192.168.1.9`) | `022D45B4` | `DA7C793C` | confirmed (`42C1`/`45C1` ACK at `04:28:29.385`) |
+| `WAI` | Living WN | `Shades Hub 1S` (`192.168.1.9`) | `022D45B4` | `8FBE6A07` | confirmed (`42C1`/`45C1` ACK at `04:28:37.014`) |
+| `KCB` | Upstairs Hall | `Shade Hub 1N` (`192.168.1.13`) | `6C934D3C` | `45FFB594` | confirmed |
+| `JBQ` | Dng N | `Shade Hub 1N` (`192.168.1.13`) | `6C934D3C` | `21ACF1A6` | confirmed |
+| `MRN` | Kit W | `Shade Hub 1N` (`192.168.1.13`) | `6C934D3C` | `9AB3B6A7` | confirmed |
+| `JZC` | Kit S | `Shade Hub 1N` (`192.168.1.13`) | `6C934D3C` | `45EACB78` | confirmed (post-reboot move test) |
+| `KVX` | Main SE Solar | `Shades Hub 2S` (`192.168.1.147`) | `40B79452` | `732F569E` | confirmed |
+| `FIA` | Main ES Solar | `Shades Hub 2S` (`192.168.1.147`) | `40B79452` | `6D65F079` | confirmed |
+| `FRA` | Main ES BO | `Shades Hub 2S` (`192.168.1.147`) | `40B79452` | `10F5E9DB` | confirmed |
+| `NOC` | Main E BO | `Shades Hub 2S` (`192.168.1.147`) | `40B79452` | `46423BE3` | confirmed |
+| `BLA` | Main EN BO | `Shades Hub 2S` (`192.168.1.147`) | `40B79452` | `89EA5959` | confirmed |
+| `FRM` | Oren E | `Shades Hub 2S` (`192.168.1.147`) | `40B79452` | `D5A795A9` | confirmed |
+| `OHH` | Oren N | `Shades Hub 2S` (`192.168.1.147`) | `40B79452` | `45E50C8E` | confirmed |
+| `BAI` | Main SW Solar | `Shades Hub 2S` (`192.168.1.147`) | `40B79452` | `AF33197C` | confirmed |
+| `RNW` | Main S BO | `Shades Hub 2S` (`192.168.1.147`) | `40B79452` | `83EC7C3A` | confirmed (`45D1` status + `42C1`/`45C1` ACK at `04:30:51.410`–`51.717`) |
 
 No literal ASCII blind IDs (`JBQ`, `JZC`, `BAI`, ...) or `int32` hub IDs (`1048781`, `1158737`, `1143674`) appear in any decoded payload.
 
@@ -90,19 +112,19 @@ No literal ASCII blind IDs (`JBQ`, `JZC`, `BAI`, ...) or `int32` hub IDs (`10487
 Two `42 D1` packets are sent per poll cycle:
 | Controller | Node | Alias (if confirmed) | Cycles (`[byte1, byte2]`) |
 |---|---|---|---|
-| `022D45B4` | `87098F15` | `JZC` (bat `10.3`) | `[88, 81]`, `[86, 85]`, `[89, 81]`, `[85, 84]` |
+| `022D45B4` | `87098F15` | `JLK` (`1S`, previously misattributed to `JZC`) | `[88, 81]`, `[86, 85]`, `[89, 81]`, `[85, 84]` |
 | `022D45B4` | `D63BCEEF` | `8D9` (bat `10.4`) | `[104, 105]`, `[104, 106]`, `[105, 106]`, `[105, 106]` |
-| `40B79452` | `10F5E9DB` | — | `[84, 126]`, `[70, 126]`, `[84, 124]`, `[66, 126]` |
-| `40B79452` | `45E50C8E` | — | `[62, 84]`, `[72, 104]`, `[72, 100]`, `[86, 104]` |
-| `40B79452` | `46423BE3` | — | `[70, 158]`, `[60, 154]`, `[66, 152]`, `[58, 158]` |
-| `40B79452` | `6D65F079` | — | `[70, 108]`, `[64, 110]`, `[68, 102]`, `[74, 102]` |
-| `40B79452` | `732F569E` | — | `[78, 128]`, `[70, 128]`, `[74, 128]`, `[70, 128]` |
-| `40B79452` | `83EC7C3A` | — | `[106, 105]`, `[106, 104]`, `[103, 104]` |
+| `40B79452` | `10F5E9DB` | `FRA` (`2S`) | `[84, 126]`, `[70, 126]`, `[84, 124]`, `[66, 126]` |
+| `40B79452` | `45E50C8E` | `OHH` (`2S`) | `[62, 84]`, `[72, 104]`, `[72, 100]`, `[86, 104]` |
+| `40B79452` | `46423BE3` | `NOC` (`2S`) | `[70, 158]`, `[60, 154]`, `[66, 152]`, `[58, 158]` |
+| `40B79452` | `6D65F079` | `FIA` (`2S`) | `[70, 108]`, `[64, 110]`, `[68, 102]`, `[74, 102]` |
+| `40B79452` | `732F569E` | `KVX` (`2S`) | `[78, 128]`, `[70, 128]`, `[74, 128]`, `[70, 128]` |
+| `40B79452` | `83EC7C3A` | `RNW` (`2S`) | `[106, 105]`, `[106, 104]`, `[103, 104]` |
 | `40B79452` | `89EA5959` | `BLA` (bat `10.7`) | `[82, 106]`, `[82, 110]`, `[86, 108]`, `[84, 110]` |
 | `40B79452` | `AF33197C` | `BAI` (bat `7.2`) | `[56, 98]`, `[62, 98]`, `[58, 98]`, `[60, 98]` |
-| `40B79452` | `D5A795A9` | — | `[70, 122]`, `[76, 118]`, `[78, 122]`, `[62, 122]` |
-| `6C934D3C` | `21ACF1A6` | — | `[64, 114]`, `[74, 114]`, `[68, 114]`, `[64, 114]` |
-| `6C934D3C` | `45EACB78` | — | `[52, 78]`, `[64, 74]`, `[58, 76]`, `[64, 78]` |
+| `40B79452` | `D5A795A9` | `FRM` (`2S`) | `[70, 122]`, `[76, 118]`, `[78, 122]`, `[62, 122]` |
+| `6C934D3C` | `21ACF1A6` | `JBQ` (`1N`) | `[64, 114]`, `[74, 114]`, `[68, 114]`, `[64, 114]` |
+| `6C934D3C` | `45EACB78` | `JZC` (`1N`) | `[52, 78]`, `[64, 74]`, `[58, 76]`, `[64, 78]` |
 
 ### Related RS485 Reference (Pulse Hub UART/Serial Protocol)
 - The 3-character ASCII blind IDs (`YYY`, e.g. `8D9`, `JZC`, `BAI`, `BLA`) are **hub-generated local aliases** (pairing feedback `!XXXDYYYA;`, address change `!XXXDYYY@ZZZ;` → `!XXXDZZZA;`), explaining why they never appear on the air.
@@ -113,10 +135,12 @@ Two `42 D1` packets are sent per poll cycle:
 
 ## 2. Theories to Confirm or Deny
 
-1. **`42 D1` / `42 C1` 4-byte `dst_addr` / `src_addr` (`40B79452`, `6C934D3C`, `022D45B4`) represents a network/group/bridge ID rather than a 1:1 hub ID.**
-   - *For:* `022D45B4` was shared by both `8D9` (`Shades Hub 1S`) and `JZC` (`Shade Hub 1N`).
-   - *Against:* `40B79452` matched all 9 nodes on `2S` (Wait: `OHH` is on `2S`, so if `21ACF1A6` or `45EACB78` turns out to be `OHH`/`FRM`, then `2S` uses two controller addresses or a repeater/relay address).
-   - *Test:* Run an isolated move test on `OHH`, `FRM`, `FIA`, `FRA`, `NOC`, `RNW`, `KVX`, `JBQ`, `JLK`.
+1. **`42 D1` / `42 C1` 4-byte `dst_addr` / `src_addr` (`022D45B4`, `6C934D3C`, `40B79452`) — *solved (1:1 with hub)*.**
+   - Confirmed across all 19 nodes in `~/survey/manifest.json` (`42D1`/`45D1`/`42C1`/`45C1`):
+     - `022D45B4` → `Shades Hub 1S` (`192.168.1.9`, 6/6 nodes)
+     - `6C934D3C` → `Shade Hub 1N` (`192.168.1.13`, 4/4 nodes)
+     - `40B79452` → `Shades Hub 2S` (`192.168.1.147`, 9/9 nodes)
+   - The earlier claim that `022D45B4` was shared across `1S` and `1N` came from misattributing `87098F15` (`JLK` on `1S`) to `JZC`. `JZC` is `45EACB78` on `1N` (`6C934D3C`).
 
 2. **The `42 D1` trailing `status_byte` encodes RSSI, link quality, or battery voltage (in the two-packet sequence).**
    - *For:* Values stay remarkably steady per blind across 15-minute polls (e.g., `10F5E9DB` repeated `126`, `AF33197C` repeated `98`, `D63BCEEF` stayed `104–106`).
@@ -135,11 +159,8 @@ Two `42 D1` packets are sent per poll cycle:
 5. **The 5 unanswered polls (`LEN=17`, `4× 12E1 + 3× 15E1`) correspond to the 5 blinds with `battery=None` (`SHN`, `WAI`, `EPJ`, `HPW`, `KCB`).**
    - *Test:* Check whether their count and cadence match the 5 unreachable blinds across the full 1-hour survey.
 
-6. **Remaining `40B79452` / `6C934D3C` candidate mappings (to confirm individually):**
-   - `10F5E9DB` → candidate `FRA` (Main ES BO)
-   - `6D65F079` → candidate `FIA` (Main ES Solar)
-   - `732F569E` → candidate `NOC` (Main E BO)
-   - `46423BE3`, `45E50C8E`, `D5A795A9`, `83EC7C3A`, `21ACF1A6`, `45EACB78` → unassigned (`FRM`, `KVX`, `OHH`, `RNW`, `JBQ`, `JLK`, etc.)
+6. **Remaining `40B79452` / `6C934D3C` candidate mappings — *solved*.**
+   - All **19 / 19** nodes across `1S` (`022D45B4`), `1N` (`6C934D3C`), and `2S` (`40B79452`) are now mapped above (`HT4`/`JLK`/`SHN`/`WAI` and `RNW` confirmed via `42C1`/`45C1` ACK frames from the staggered run).
 
 7. **CRC-16 — *solved*.**
    - Validated **1,282 / 1,284 (99.84%)** real captured frames (`survey_1h` + `remote_dining`) with unreflected **CRC-16/IBM** (`poly=0x8005`, `seed=0xFFFF`, `xorout=0x0000`, **big-endian**, **Field 2 payload only — excludes the length byte**).
