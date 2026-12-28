@@ -82,7 +82,10 @@ public static class Capture
                             {
                                 TimeSpan remaining = TimeSpan.FromSeconds(5) - wait.Elapsed;
                                 if (remaining <= TimeSpan.Zero)
+                                {
+                                    UsbDeviceReset.TryResetRtlSdr(device.DeviceInfo.Serial);
                                     throw new IOException("No RTL-SDR samples received for 5 seconds.");
+                                }
                                 if (!notified)
                                     Monitor.Wait(notificationLock, remaining);
                                 notified = false;

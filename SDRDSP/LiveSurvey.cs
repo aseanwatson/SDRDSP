@@ -14,7 +14,7 @@ public sealed record SurveyOptions
     public string OutputDirectory { get; init; } = "survey";
     public string JsonlPath { get; init; } = "survey.jsonl";
     public int CenterFrequencyHz { get; init; } = Capture.CenterFrequency;
-    public int SampleRate { get; init; } = 1_600_000;
+    public int SampleRate { get; init; } = 1_200_000;
     public int OffsetHz { get; init; } = 250_000;
     public double? GainDb { get; init; } = 30.0;
     public int FrequencyCorrectionPpm { get; init; } = 0;
@@ -22,7 +22,7 @@ public sealed record SurveyOptions
     public double DurationSeconds { get; init; } = 0.0; // 0 = run continuously until cancelled
     public DecoderOptions Decoder { get; init; } = new()
     {
-        SampleRate = 1_600_000,
+        SampleRate = 1_200_000,
         OffsetHz = 250_000,
         Decimation = 5,
         SymbolRate = 40_000,
@@ -616,7 +616,10 @@ public static class LiveSurvey
                             lock (notificationLock)
                             {
                                 if (wait.Elapsed > TimeSpan.FromSeconds(5))
+                                {
+                                    UsbDeviceReset.TryResetRtlSdr(device.DeviceInfo.Serial, log);
                                     throw new IOException("No RTL-SDR samples received for 5 seconds.");
+                                }
                                 if (!notified && !cancellationToken.IsCancellationRequested)
                                     Monitor.Wait(notificationLock, TimeSpan.FromMilliseconds(100));
                                 notified = false;
