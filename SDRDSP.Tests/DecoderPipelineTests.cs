@@ -231,6 +231,58 @@ public sealed class DecoderPipelineTests
     }
 
     [Fact]
+    public void SurveyOptions_DefaultSampleRateValidatesAtSixSps()
+    {
+        var opts = new SurveyOptions();
+        opts.Decoder.Validate();
+        Assert.Equal(1_200_000, opts.SampleRate);
+        Assert.Equal(opts.SampleRate, opts.Decoder.SampleRate);
+        Assert.Equal(6, (int)Math.Round(opts.Decoder.SampleRate / opts.Decoder.Decimation / opts.Decoder.SymbolRate));
+    }
+
+    [Fact]
+    public void UsbDeviceReset_FindRtlSdrDevicePathMatchesVendorProductAndSerial()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "sdrdsp_usb_test_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string other = Path.Combine(tempRoot, "1-1");
+            Directory.CreateDirectory(other);
+            File.WriteAllText(Path.Combine(other, "idVendor"), "1d6b\n");
+            File.WriteAllText(Path.Combine(other, "idProduct"), "0002\n");
+            File.WriteAllText(Path.Combine(other, "busnum"), "1\n");
+            File.WriteAllText(Path.Combine(other, "devnum"), "1\n");
+
+            string sdr1 = Path.Combine(tempRoot, "1-2");
+            Directory.CreateDirectory(sdr1);
+            File.WriteAllText(Path.Combine(sdr1, "idVendor"), "0bda\n");
+            File.WriteAllText(Path.Combine(sdr1, "idProduct"), "2838\n");
+            File.WriteAllText(Path.Combine(sdr1, "busnum"), "1\n");
+            File.WriteAllText(Path.Combine(sdr1, "devnum"), "4\n");
+            File.WriteAllText(Path.Combine(sdr1, "serial"), "00000001\n");
+
+            string sdr2 = Path.Combine(tempRoot, "1-3");
+            Directory.CreateDirectory(sdr2);
+            File.WriteAllText(Path.Combine(sdr2, "idVendor"), "0bda\n");
+            File.WriteAllText(Path.Combine(sdr2, "idProduct"), "2832\n");
+            File.WriteAllText(Path.Combine(sdr2, "busnum"), "2\n");
+            File.WriteAllText(Path.Combine(sdr2, "devnum"), "12\n");
+            File.WriteAllText(Path.Combine(sdr2, "serial"), "00000002\n");
+
+            string devRoot = "/dev/bus/usb";
+            Assert.Equal(Path.Combine(devRoot, "002", "012"), UsbDeviceReset.FindRtlSdrDevicePath(tempRoot, devRoot, "00000002"));
+            Assert.Equal(Path.Combine(devRoot, "001", "004"), UsbDeviceReset.FindRtlSdrDevicePath(tempRoot, devRoot, "00000001"));
+            Assert.Null(UsbDeviceReset.FindRtlSdrDevicePath(tempRoot, devRoot, "99999999"));
+            Assert.NotNull(UsbDeviceReset.FindRtlSdrDevicePath(tempRoot, devRoot, null));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
     public void PacketFramer_ValidatesRealCapturedCrc16IbmFrames()
     {
         Assert.Equal(0xA280, PacketFramer.Crc16Ibm(Convert.FromHexString("45D145E50C8E40B794520001004A")));

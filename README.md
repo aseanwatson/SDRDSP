@@ -44,7 +44,7 @@ dotnet run --project decode -- capture.cu8 -v --jsonl out.jsonl
 
 Defaults:
 - `.cf32` (from `capture.exe`): `1,000,000` S/s, DC blocker and frequency shift skipped (`--preprocessed`).
-- `.cu8` (from `rtl_sdr`): `1,600,000` S/s, `+250 kHz` off-center offset (`433.675 MHz` tuned for `433.925 MHz` target).
+- `.cu8` (from `rtl_sdr`): `1,200,000` S/s, `+250 kHz` off-center offset (`433.675 MHz` tuned for `433.925 MHz` target).
 
 ### Continuous Live RF Survey (`--live`)
 
@@ -60,7 +60,7 @@ Captures continuously from the RTL-SDR via `RtlSdrManager` until `Ctrl+C` (or `-
 2. **DC spike removal** (1st-order IIR DC blocker, pole `0.999`)
 3. **Frequency translation** back to baseband (`-offset_hz`, complex phasor recurrence in live mode)
 4. **FIR low-pass filter** (`NWaves` `DesignFilter.FirWinLp`, default 129 taps, 50 kHz cutoff)
-5. **Decimation** (default factor `5` → `320 kS/s`, `8` samples/symbol at `40 kbps`; polyphase in live mode)
+5. **Decimation** (default factor `5` → `240 kS/s`, `6` samples/symbol at `40 kbps`; polyphase in live mode)
 6. **RSSI burst segmentation** (sliding-window power, adaptive noise floor, hysteresis `--snr-on-db` / `--snr-off-db`)
 7. **FSK demodulation** (quadrature FM discriminator) with **midpoint CFO centering** (`0.5 * (p5 + p95)`)
 8. **Gardner timing recovery** (PI loop filter, `--gardner-bw`)

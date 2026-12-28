@@ -122,7 +122,7 @@ for (int i = 0; i < args.Length; i++)
 
 if (liveMode)
 {
-    double liveRate = sampleRate ?? 1_600_000.0;
+    double liveRate = sampleRate ?? 1_200_000.0;
     double liveOffset = offsetHz ?? 250_000.0;
     string liveJsonl = string.IsNullOrEmpty(jsonlPath) ? Path.Combine(outDir, "survey.jsonl") : jsonlPath;
 
@@ -176,7 +176,7 @@ if (!string.IsNullOrEmpty(surveyDir))
         : jsonlPath;
     var options = new DecoderOptions
     {
-        SampleRate = sampleRate ?? 1_600_000.0,
+        SampleRate = sampleRate ?? 1_200_000.0,
         OffsetHz = offsetHz ?? 250_000.0,
         SkipDcAndTranslate = false,
         LpfTaps = lpfTaps,
@@ -219,7 +219,7 @@ if (!File.Exists(inputPath))
 }
 
 bool isCu8 = inputPath.EndsWith(".cu8", StringComparison.OrdinalIgnoreCase);
-double effectiveRate = sampleRate ?? (isCu8 ? 1_600_000.0 : Capture.SampleRate);
+double effectiveRate = sampleRate ?? (isCu8 ? 1_200_000.0 : Capture.SampleRate);
 double effectiveOffset = offsetHz ?? (isCu8 ? 250_000.0 : 0.0);
 bool effectiveSkip = skipPreprocess || (!isCu8 && offsetHz is null);
 
@@ -277,7 +277,7 @@ static void PrintUsage()
 
         Common options:
           --jsonl <path>           Write decoded packets as JSONL
-          --sample-rate <hz>       Input sample rate (default: 1000000 for .cf32, 1600000 for .cu8)
+          --sample-rate <hz>       Input sample rate (default: 1000000 for .cf32, 1200000 for .cu8)
           --offset-hz <hz>         Off-center signal offset to shift to 0 (default: 0 for .cf32, 250000 for .cu8)
           --decimation <n>         Decimation factor after LPF (default: 5)
           --symbol-rate <hz>       Symbol/bit rate (default: 40000)
