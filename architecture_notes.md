@@ -29,7 +29,27 @@ The SDR path has these stages in order:
 11. Packet handling: length, payload, CRC
 12. ARC Pulse2 payload interpretation
 
-**Decided:** Acquisition supports (a) live SDR samples, (b) an IQ capture file plus manifest, and (c) a manifest describing multiple IQ segments with start times, aligned and superimposed into a logical signal.
+**Decided:** Acquisition supports (a) live SDR samples, (b) an IQ capture file plus manifest, and (c) a manifest describing multiple IQ segments with start times, aligned and superimposed into a logical signal. Segment overlap is not expected in normal use.
+
+**Decided:** Every IQ capture, continuous or sparse, requires an acquisition context containing **tuned center frequency**, **absolute start time**, and **original acquisition samples per second**. The context defines original sample index zero; sparse segments additionally carry their original-clock starting sample indices. Frequency translation performed later is processing provenance, not a replacement for the tuned center frequency.
+
+For original-clock index `n`, nominal absolute time is `StartTime + n / SampleRateHz`. Capture manifests hold this shared context rather than repeating it on every `Frame<T>`.
+
+### Capture points and replay
+
+**Decided:** Support three principal persistence levels, with distinct tradeoffs:
+
+| Saved data | Main use | Replay capabilities and limitations |
+|---|---|---|
+| Burst-selected **original IQ** | RF/DSP experimentation without storing all background noise | Re-run DC block, translation, FIR, decimation, demodulation and packet recovery; cannot recover discarded intervals or fully reproduce the original burst-selection decision |
+| **Post-decimation IQ** | Smaller RF capture | Re-run downstream demodulation/timing/framing; upstream filtering and discarded bandwidth cannot generally be revisited |
+| **Packet observations** | Efficient ARC protocol investigation, including Si446x capture | Re-run ARC interpretation; cannot reconstruct RF measurements absent from the source |
+
+**Decided:** Burst selection may be made using downstream processing while retaining the corresponding **original, unprocessed IQ**. Alternatively, a capture tap may save **post-decimation IQ**. These are different choices; a sparse capture is not automatically a post-DSP checkpoint.
+
+**Proposed:** Treat capture selection and the stage at which samples are saved as independent choices. Store the tap stage and processing parameters in a manifest so replay starts at the correct downstream stage. Retained IQ segments can be placed at their original sample indices in a logical reconstructed stream. Gaps are not actual recorded background noise; synthesizing zeros is a replay policy, not faithful recovery.
+
+**Open:** Gap semantics, filter history and oscillator phase across gaps, padding around bursts, and how revised burst thresholds should behave with missing noise-floor samples.
 
 **Open:** Precisely how overlapping segments combine, gaps are represented, differing sample rates/frequencies are handled, and non-integral segment alignment is resolved. Also open: whether hardware receivers deliver payloads or include sync/length/CRC metadata, and where they enter packet handling.
 
@@ -96,11 +116,17 @@ Expected types include IQ samples, floating-point samples, and boolean samples (
 
 ## 7. Events and JSONL
 
-**Decided:** JSONL is a sequence of **events emitted by different stages**, not merely a list of final decoded packets.
+**Decided:** JSONL is a sequence of **events emitted by different stages**, not merely a list of final decoded packets. It is also a **primary persistent source format**, alongside live SDR and recorded IQ.
+
+**Decided:** A replay run reads an existing JSONL, selects events from a particular producing stage, resumes compatible downstream processing, and writes a **new JSONL**. The source remains unchanged. An SDR run likewise writes a new JSONL. For example, Si446x packet observations can be replayed through an improved ARC analyzer without RF recapture.
+
+**Decided:** Packet observations are source-independent and preserve payload bytes for lossless protocol reanalysis. RF fields are optional: SDR decoding may supply SNR, RSSI, CFO, estimated bitrate, timing variation, and deviation estimates; Si446x or other packet receivers may provide only a subset. Missing RF measurements are not errors. Hardware packet timestamps need not use SDR sample coordinates; they need a source-appropriate time reference.
+
+**Proposed:** Preserve raw observations separately from derived ARC interpretations and include provenance linking derived events to source events. For replay to start at a stage, its selected event type must carry sufficient stage input data; not every diagnostic event is replayable.
 
 **Proposed:** Distinguish the data plane (IQ, float, bit frames, payloads) from the observation plane (burst found, sync found, packet decoded, CRC failure, ARC interpretation, errors, quality metrics). Serialize observations to JSONL rather than automatically dumping every intermediate sample.
 
-**Open:** Event schema and versioning, time coordinates, correlation identifiers, stage and acquisition provenance, ordering by event time versus emission time, diagnostic verbosity, and error representation.
+**Open:** Event schema and versioning, time coordinates for SDR and non-SDR sources, correlation identifiers, stage and acquisition provenance, ordering by event time versus emission time, diagnostic verbosity, replayable-event contracts, and error representation.
 
 ## 8. Existing implementation and preservation audit
 
@@ -130,9 +156,9 @@ The main decoder currently includes DC blocking, frequency translation, FIR filt
 2. **Frame invariants:** What `StartSample` guarantees for regular and irregular sequences; whether additional spacing/extent metadata is required.
 3. **Frame ownership:** Zero-copy windows/concatenation, pooling, lifetime, and efficient contiguous access.
 4. **Stage lifecycle:** Stateful processing, frame boundaries, reset, discontinuity, end-of-stream.
-5. **Acquisition manifests:** Segment superposition, gaps, overlap, clock differences, provenance.
+5. **Acquisition manifests and capture taps:** Required tuned frequency/start time/sample rate; segment superposition, gaps, overlap, clock differences, and processing provenance.
 6. **Packet-source contracts:** Hardware-framed packets versus SDR-framed packets, CRC provenance.
-7. **Event schema:** JSONL types, timestamps, correlation, diagnostic trace policy.
+7. **Event schema:** JSONL source/replay contracts, timestamps, stage selection, correlation, and diagnostic trace policy.
 8. **Execution model:** Scheduling, streaming, backpressure, branching, and error propagation.
 9. **Migration and compatibility:** Repository-wide audit and regression fixtures before changing behavior.
 
