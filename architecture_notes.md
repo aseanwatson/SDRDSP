@@ -16,6 +16,18 @@ Refactor SDRDSP into reusable acquisition, DSP, packet-framing, and protocol-ana
 
 This file is the authoritative working architecture. Do not silently turn open questions into decisions.
 
+### Governing principle: architectural flexibility is not implementation scope
+
+**Decided:** **Just because the architecture supports something elegantly does not mean it must be implemented.** Acknowledge the flexibility a design buys, but exercise an option only when an explicit current requirement calls for it. Architectural extensibility is not an implementation backlog.
+
+Classify capabilities separately:
+
+- **Required now:** Necessary to deliver the agreed refactoring and preserve required behavior.
+- **Supported by design:** A natural future extension; no implementation work is implied.
+- **Deferred:** Explicitly out of scope for this refactoring.
+
+Do not build generic operators, generalized frameworks, alternative algorithms, or additional integrations simply because they fit the abstraction. Implement the smallest concrete mechanism that serves an actual pipeline requirement, while avoiding gratuitous barriers to later extensions. Coding agents must not treat examples of possible operators as a to-do list.
+
 ## 2. Pipeline and input sources
 
 ### 2.1 SDR stages
@@ -139,9 +151,43 @@ Sparse segments additionally have original-clock starting indices. Nominal time 
 
 **Open:** Rules for empty frames, gaps/overlaps in concatenation, differing contexts, efficient composite indexing and contiguous access, and backing-buffer ownership/lifetime.
 
-## 6. Push pipeline, ownership, and retention
+## 6. Frame operators and allocation policy
 
-### 6.1 Stage composition and delivery
+### 6.1 Explicit logical operators
+
+**Decided direction:** Prefer explicit logical views and explicit materialization to implicit copying. A small reusable layer of low-level frame operations is an architectural option, not a mandate to implement a full operator library. Implement only operators needed by actual pipeline stages.
+
+| Candidate operator | Meaning | Expected copying |
+|---|---|---|
+| `Window(start, count)` | Logical subrange, preserving original-clock alignment and dependency metadata | No |
+| `Concat(frames)` | Logical concatenation of frames | No |
+| `Constant(value, count)` | Constant-valued logical frame, including zero padding/gaps | No |
+| `Select(transform)` | Computed view applying a transform to values | No upfront sample copy; may recompute on access |
+| `Materialize()` / `ToArrayFrame()` / `ToList()` | Explicitly store values in owned contiguous/list storage | Yes |
+
+**Proposed:** These are illustrative operator names, not settled APIs. `Select` must not be assumed appropriate for stateful transforms or expensive repeated random access. Window/concat operations must preserve or conservatively recompute frame dependency intervals and original-clock coordinates.
+
+### 6.2 Stream-level operators
+
+**Decided direction:** Keep frame-view operations conceptually separate from streaming state and retention operations on `FrameSource<T>`. This separation does not require a general-purpose stream-operator framework.
+
+**Supported by design, not required:** Potential operators include `CircularBuffer(capacity)`, `Retain`, `FanOut`, and `Queue`. Implement only when a concrete stage needs them.
+
+An explicit circular-buffer operator can maintain bounded history across pushed frames and expose logical windows crossing frame boundaries. It may copy incoming samples into reusable storage, but must not overwrite data still referenced by outstanding views. It should coordinate upstream retention leases using original-clock sample indices.
+
+**Open:** Whether circular buffering is itself a `FrameSource<T>` stage, an internal reusable component, or both; API shape, how it interacts with frame leases and backing ownership, and whether stages can request arbitrary windows.
+
+### 6.3 Performance priorities
+
+**Decided direction:** Optimize first for **avoiding unnecessary sample copies and intermediate materialization**, not for zero allocations of small metadata objects. Allow ordinary short-lived managed allocations for frame descriptors, events, and views. Be cautious with repeated LOH allocations and Gen2 pressure; measure before introducing elaborate pooling.
+
+**Proposed implementation approaches:** Frequency translation may be a computed view if oscillator phase derives from original-clock position; FIR/decimation may use circular history and materialize only decimated outputs; demodulation/timing recovery may use sequential state and materialized outputs. These are examples, **not mandated stage implementations**.
+
+**Open:** Actual performance budget and benchmarks, contiguous access contracts, output-buffer ownership, and whether repeated computed-view access costs more than materialization for particular stages.
+
+## 7. Push pipeline, ownership, and retention
+
+### 7.1 Stage composition and delivery
 
 **Decided:** Processing stages can derive from `FrameSource<TOutput>` and accept upstream `FrameSource<TInput>` instances through their constructors. Each produces `Frame<TOutput>` without requiring a unique output-frame subclass.
 
@@ -149,7 +195,7 @@ Sparse segments additionally have original-clock starting indices. Nominal time 
 
 **Open:** Exact push subscription/delivery API, synchronous versus asynchronous dispatch, downstream queues, fan-out, cancellation, completion, and error handling. Do not treat a callback on the SDR acquisition thread as an acceptable place for arbitrary blocking DSP work.
 
-### 6.2 Retention leases
+### 7.2 Retention leases
 
 **Decided:** Downstream consumers hold upstream retention leases keyed to **minimum original-clock sample indices**, not frame identities. Each consumer advances its minimum retained index monotonically and disposes the lease when finished. Upstream data earlier than the minimum across all active leases becomes eligible for reclamation.
 
@@ -157,7 +203,7 @@ Sparse segments additionally have original-clock starting indices. Nominal time 
 
 **Open:** Whether delivered frames additionally require explicit ownership/leases, how shared windows/concatenations retain backing memory, pooling/reference counts, and when physical buffers may safely be reused. Push delivery does **not** itself settle memory ownership.
 
-### 6.3 Live SDR overflow
+### 7.3 Live SDR overflow
 
 **Decided:** Live SDR produces samples at its configured fixed rate and cannot be throttled by downstream backpressure without losing samples. Acquisition has a **configurable bounded capacity of `N` frames**.
 
@@ -171,7 +217,7 @@ Sparse segments additionally have original-clock starting indices. Nominal time 
 
 **Open implementation details:** Exact slot ownership, how dropped intervals are surfaced to downstream stages, how stateful stages reset on genuine discontinuities, and how hardware/driver overruns are distinguished from intentional application-level drops.
 
-## 7. JSONL events and replay
+## 8. JSONL events and replay
 
 **Decided:** JSONL is both a **primary persistent event format** and a **source**. It contains events from different stages, not only decoded packets. A run may begin with live SDR, IQ replay, or selected stage events from JSONL and writes a **new JSONL**. The source remains unchanged.
 
@@ -185,7 +231,7 @@ Sparse segments additionally have original-clock starting indices. Nominal time 
 
 **Open:** Concrete event schema, stage identifiers, schema versioning, timestamp fields, correlation IDs, event-time versus emission ordering, and replayable-event contracts.
 
-## 8. Existing code and audit
+## 9. Existing code and audit
 
 **Existing, preliminary inventory (not a comprehensive audit):**
 
@@ -207,11 +253,11 @@ Sparse segments additionally have original-clock starting indices. Nominal time 
 
 **Open:** Full repository audit, tests/regression fixtures, command-line and file compatibility, live survey behavior, USB recovery integration, and public API stability.
 
-## 9. Remaining decisions, prioritized
+## 10. Remaining decisions, prioritized
 
 The original-clock coordinate model, rational stride, frame dependency metadata, zero frames, three capture levels, sparse reconstruction, JSONL replay, **push delivery**, **sample-index retention leases**, and **drop-newest live SDR policy** are decided. Do not repeatedly list them as unresolved.
 
-1. **Push/ownership contracts:** Delivery and fan-out API, queue ownership, outstanding frame-view lifetime, backing-buffer reclamation.
+1. **Frame operators and push/ownership contracts:** Explicit window/concat/materialization API, circular-buffer lifetime, delivery and fan-out API, queue ownership, outstanding frame-view lifetime, backing-buffer reclamation.
 2. **Stateful stage lifecycle:** Discontinuities, reset, completion, errors, cancellation.
 3. **`Frame<T>` edge cases:** Window/concat invariants, gaps/overlaps, empty frames, composite performance.
 4. **Capture/manifest contracts:** Schemas, processing provenance, padding policy, long-gap efficiency.
@@ -219,13 +265,13 @@ The original-clock coordinate model, rational stride, frame dependency metadata,
 6. **Coordinate implementation details:** Rational type, first-symbol rounding, interval endpoint convention, dependency propagation.
 7. **Migration and compatibility:** Audit, regression tests, phased implementation.
 
-## 10. Working and migration process
+## 11. Working and migration process
 
 **Decided:** Maintain one authoritative architecture document. Work through decisions before broad implementation; do not create competing specifications.
 
-**Proposed sequence:** Audit existing behavior and establish capture-based regression fixtures; introduce foundational frames/context; extract stages incrementally; implement push delivery/ownership and capture/replay; add JSONL contracts and hardware packet sources; migrate live survey/utilities; remove superseded paths after parity testing.
+**Proposed sequence:** Audit existing behavior and establish capture-based regression fixtures; introduce foundational frames/context and explicit frame operators; extract stages incrementally; implement push delivery/ownership and capture/replay; add JSONL contracts and hardware packet sources; migrate live survey/utilities; remove superseded paths after parity testing.
 
-**Instructions for coding agents:** Treat **Decided** as requirements, **Open** as questions to surface, **Proposed** as nonbinding, and **Deferred** as out of scope. Do not silently reintroduce pull scheduling, mandatory preamble gating, or unbounded SDR buffering. Prefer small, reviewable changes with tests.
+**Instructions for coding agents:** Treat **Decided** as agreed behavior, but distinguish **Required now** from **Supported by design**; the latter is not an implementation task. Treat **Open** as questions to surface, **Proposed** as nonbinding, and **Deferred** as out of scope. Do not silently reintroduce pull scheduling, mandatory preamble gating, or unbounded SDR buffering. Prefer small, reviewable changes with tests.
 
 ## Sources
 
