@@ -16,18 +16,6 @@ Refactor SDRDSP into reusable acquisition, DSP, packet-framing, and protocol-ana
 
 This file is the authoritative working architecture. Do not silently turn open questions into decisions.
 
-### Governing principle: architectural flexibility is not implementation scope
-
-**Decided:** **Just because the architecture supports something elegantly does not mean it must be implemented.** Acknowledge the flexibility a design buys, but exercise an option only when an explicit current requirement calls for it. Architectural extensibility is not an implementation backlog.
-
-Classify capabilities separately:
-
-- **Required now:** Necessary to deliver the agreed refactoring and preserve required behavior.
-- **Supported by design:** A natural future extension; no implementation work is implied.
-- **Deferred:** Explicitly out of scope for this refactoring.
-
-Do not build generic operators, generalized frameworks, alternative algorithms, or additional integrations simply because they fit the abstraction. Implement the smallest concrete mechanism that serves an actual pipeline requirement, while avoiding gratuitous barriers to later extensions. Coding agents must not treat examples of possible operators as a to-do list.
-
 ## 2. Pipeline and input sources
 
 ### 2.1 SDR stages
@@ -155,7 +143,7 @@ Sparse segments additionally have original-clock starting indices. Nominal time 
 
 ### 6.1 Explicit logical operators
 
-**Decided direction:** Prefer explicit logical views and explicit materialization to implicit copying. A small reusable layer of low-level frame operations is an architectural option, not a mandate to implement a full operator library. Implement only operators needed by actual pipeline stages.
+**Decided direction:** Provide a small, reusable layer of low-level frame operations. Prefer explicit logical views and explicit materialization to implicit copying. These are independent of radio-specific DSP algorithms.
 
 | Candidate operator | Meaning | Expected copying |
 |---|---|---|
@@ -169,9 +157,9 @@ Sparse segments additionally have original-clock starting indices. Nominal time 
 
 ### 6.2 Stream-level operators
 
-**Decided direction:** Keep frame-view operations conceptually separate from streaming state and retention operations on `FrameSource<T>`. This separation does not require a general-purpose stream-operator framework.
+**Decided direction:** Keep frame-view operations separate from streaming state and retention operations on `FrameSource<T>`.
 
-**Supported by design, not required:** Potential operators include `CircularBuffer(capacity)`, `Retain`, `FanOut`, and `Queue`. Implement only when a concrete stage needs them.
+**Proposed candidate operators:** `CircularBuffer(capacity)`, `Retain`, `FanOut`, and `Queue`.
 
 An explicit circular-buffer operator can maintain bounded history across pushed frames and expose logical windows crossing frame boundaries. It may copy incoming samples into reusable storage, but must not overwrite data still referenced by outstanding views. It should coordinate upstream retention leases using original-clock sample indices.
 
@@ -271,7 +259,7 @@ The original-clock coordinate model, rational stride, frame dependency metadata,
 
 **Proposed sequence:** Audit existing behavior and establish capture-based regression fixtures; introduce foundational frames/context and explicit frame operators; extract stages incrementally; implement push delivery/ownership and capture/replay; add JSONL contracts and hardware packet sources; migrate live survey/utilities; remove superseded paths after parity testing.
 
-**Instructions for coding agents:** Treat **Decided** as agreed behavior, but distinguish **Required now** from **Supported by design**; the latter is not an implementation task. Treat **Open** as questions to surface, **Proposed** as nonbinding, and **Deferred** as out of scope. Do not silently reintroduce pull scheduling, mandatory preamble gating, or unbounded SDR buffering. Prefer small, reviewable changes with tests.
+**Instructions for coding agents:** Treat **Decided** as requirements, **Open** as questions to surface, **Proposed** as nonbinding, and **Deferred** as out of scope. Do not silently reintroduce pull scheduling, mandatory preamble gating, or unbounded SDR buffering. Prefer small, reviewable changes with tests.
 
 ## Sources
 
