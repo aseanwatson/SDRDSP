@@ -49,29 +49,49 @@ For original-clock index `n`, nominal absolute time is `StartTime + n / SampleRa
 
 **Proposed:** Treat capture selection and the stage at which samples are saved as independent choices. Store the tap stage and processing parameters in a manifest so replay starts at the correct downstream stage. Retained IQ segments can be placed at their original sample indices in a logical reconstructed stream. Gaps are not actual recorded background noise; synthesizing zeros is a replay policy, not faithful recovery.
 
-**Open:** Gap semantics, filter history and oscillator phase across gaps, padding around bursts, and how revised burst thresholds should behave with missing noise-floor samples.
+**Open:** Gap semantics, filter history and oscillator phase across gaps, padding around bursts, and how revised burst thresholds should behave with missing noise-floor samples. Keep detected-burst and retained-capture intervals distinguishable.
 
 **Open:** Precisely how overlapping segments combine, gaps are represented, differing sample rates/frequencies are handled, and non-integral segment alignment is resolved. Also open: whether hardware receivers deliver payloads or include sync/length/CRC metadata, and where they enter packet handling.
 
 ## 3. Coordinates and time
 
-### 3.1 Original acquisition clock
+### 3.1 Original acquisition clock and stride
 
-**Decided:** All externally meaningful times use **original acquisition sample coordinates**. An ambient acquisition context supplies the acquisition start time and original sample rate. Absolute time is derived from original-clock position and that context. Decimated stages must not silently redefine the meaning of a sample number.
+**Decided:** All SDR sample coordinates refer to the **original acquisition clock**. An ambient acquisition context supplies the absolute start time, original sample rate, and tuned center frequency. For original sample index `n`, nominal time is `StartTime + n / OriginalSampleRateHz`.
 
-**Proposed:** Track a cumulative rational spacing or decimation ratio, plus an alignment offset, for uniformly sampled intermediate data. For example, after decimation by 10, consecutive output values are spaced 10 original sample periods apart. The original sample rate remains the reference rate. A rational ratio permits future resampling without redesigning coordinates.
+**Decided:** Use an original-clock sample index (intended representation: `long`) and a **rational original-sample stride** in the ambient processing context. DC blocking, translation, and FIR filtering preserve stride; decimation changes it. Timing recovery also changes the *nominal* stride to symbol spacing. The stride is not a claim that every actual interpolated timing-recovery position is exactly evenly spaced.
 
-**Open:** Exact representation of fractional positions and offsets; how FIR group delay is reported separately from output indexing; whether sample positions are integer, rational, or floating-point internally; how clock changes and discontinuities establish new coordinate contexts. A ratio alone describes spacing, not the initial alignment.
+**Decided:** `Frame<T>.StartSample` anchors the first value on the original clock. Timing recovery may use fractional positions internally; the bit slicer outputs `Frame<bool>` anchored at the first bit decision. Individual bit timestamps are not required.
 
-### 3.2 Recovered symbols and bits
+**Deferred (not part of this refactor):** An optional operator may later analyze actual inter-symbol sampling intervals to estimate rate, drift, and recovered-clock timing variation.
 
-**Decided:** The bit slicer outputs `Frame<bool>`. Its `StartSample` anchors the **first recovered bit decision** to the original acquisition clock. The frame contains ordered bit values. **Individual bit timestamps are not mandatory**, and array index does not imply an original-sample increment of one.
+**Open implementation detail:** Exact rational type, rounding fractional first-symbol positions to the original-clock index, and how stride/context travels between stages. These do not reopen the conceptual coordinate model.
 
-**Decided:** Timing recovery may interpolate at fractional input-sample positions, but downstream bits need only the first-bit time anchor. Packet events can carry an original-clock sample interval. Detailed timing information need not travel with every bit.
+### 3.2 FIR input dependencies
 
-**Proposed:** Timing recovery optionally emits diagnostic observations: estimated symbol rate, recovered clock variation, timing-loop error, and, when needed, a trace of recovered symbol sampling positions. These are diagnostics rather than mandatory `Frame<bool>` metadata. Timing-loop error must not be equated automatically with transmitter clock jitter.
+**Decided:** The useful FIR concept is the **range of original samples that influence an output**, not just group delay. For a causal `N`-tap FIR, output at input index `n` depends on input indices `n-(N-1)` through `n` (assuming all taps contribute). Decimation retains that dependency for each selected output while changing output stride.
 
-**Open:** Whether to round the first-bit position to an integer original sample, how precisely to locate packet start/end, and whether packet intervals refer to the RF burst, preamble, sync, or payload. Distinguishing a nominal 40 kbps signal from 39.6 kbps is a motivating diagnostic use case, not a settled precision requirement.
+**Decided:** FIR filtering does not change the nominal coordinate of its output sample merely to compensate group delay. Dependency information can inform how much original IQ context to retain around bursts.
+
+**Open implementation detail:** How operators expose dependency ranges and how ranges compose across processing stages. No per-frame dependency metadata is required yet.
+
+### 3.3 Packet, burst, and processing intervals
+
+**Decided:** A packet's **protocol interval** starts at the first sync bit and ends after the final CRC bit. The preamble is not part of that packet boundary. It is acquisition/synchronization context, and its observed length is diagnostic.
+
+**Decided:** A valid sync word, plausible length, complete payload, and valid CRC are sufficient for packet acceptance, even when no minimum alternating preamble was detected. The current `PacketFramer.DecodeFrameFromBits()` first requires `FindPreambleEnd()` and must be changed; preserve preamble diagnostics and unsuccessful packet candidates where useful.
+
+**Decided:** The **processing interval** is different from the protocol interval. SDR decoding may require preamble samples to warm up timing recovery before sync. The exact minimum set of original samples required for successful decoding is difficult to determine and **will not be computed as part of this refactor**. The practical approximation is the RF burst interval, with retained padding as available.
+
+**Proposed:** Preserve distinct original-clock intervals for:
+
+- `DetectedBurst`: RF energy-detection interval.
+- `RetainedCapture`: Actual IQ samples saved, possibly including pre/post padding.
+- `Packet`: Sync through CRC.
+
+These are related but not interchangeable. An Si446x packet observation need not have SDR burst coordinates; it can carry its own timestamp/provenance.
+
+**Open implementation detail:** Precise inclusive/exclusive endpoint convention and how the packet end is estimated from recovered symbol timing without per-bit timestamps.
 
 ## 4. `Frame<T>` interchange
 
@@ -112,7 +132,7 @@ Expected types include IQ samples, floating-point samples, and boolean samples (
 
 **Proposed:** Preserve CRC failures, unexpected sync, truncated frames, and unknown payloads as useful investigative observations rather than discarding all unsuccessful attempts. Preserve polarity inversion handling and signal-quality diagnostics from the existing decoder.
 
-**Open:** Precise packet and payload types; whether a hardware receiver's CRC result is trusted or revalidated; how multiple packet sources represent provenance; and how packet interval coordinates are attached to source packets without forcing the ARC analyzer to understand SDR details.
+**Open:** Precise packet and payload types; whether a hardware receiver's CRC result is trusted or revalidated; how multiple packet sources represent provenance; and how packet intervals or hardware timestamps attach to observations without forcing the ARC analyzer to understand SDR details.
 
 ## 7. Events and JSONL
 
@@ -152,7 +172,7 @@ The main decoder currently includes DC blocking, frequency translation, FIR filt
 
 ## 9. Open decisions, prioritized
 
-1. **Coordinate alignment:** Original-clock index representation, fractional offset, FIR delay, and packet boundary semantics.
+1. **Coordinate implementation details (conceptual model decided):** Rational stride representation, first-bit rounding, inclusive/exclusive interval endpoints, and optional operator dependency APIs.
 2. **Frame invariants:** What `StartSample` guarantees for regular and irregular sequences; whether additional spacing/extent metadata is required.
 3. **Frame ownership:** Zero-copy windows/concatenation, pooling, lifetime, and efficient contiguous access.
 4. **Stage lifecycle:** Stateful processing, frame boundaries, reset, discontinuity, end-of-stream.
