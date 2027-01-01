@@ -4,25 +4,25 @@
 **Repository:** https://github.com/aseanwatson/SDRDSP  
 **Language:** C# / .NET
 
-## 1. Scope and decision discipline
+## 1. Scope and status
 
-Refactor SDRDSP into reusable acquisition, DSP, packet-framing, and protocol-analysis components. The immediate application is Rollease Acmeda ARC Pulse2, but generic stages should not depend on ARC semantics.
+Refactor SDRDSP into reusable acquisition, DSP, packet-framing, and protocol-analysis components. Immediate application: Rollease Acmeda ARC Pulse2, without coupling generic DSP to ARC.
 
-- **Decided:** Explicitly agreed behavior or requirement.
-- **Open:** An actual architectural choice or implementation contract remains unresolved.
-- **Proposed:** A possible design, not yet accepted.
-- **Deferred:** Deliberately outside this refactoring.
-- **Existing:** Current code behavior to preserve, audit, or change.
+- **Decided:** Agreed requirement or behavior.
+- **Open:** Actual unresolved design/implementation contract.
+- **Proposed:** Recommendation, not accepted.
+- **Deferred:** Deliberately outside this refactor.
+- **Existing:** Current behavior to audit, preserve, or intentionally replace.
 
-The repository specification, not a chat transcript, should be authoritative. Do not silently implement an open choice as though it were decided.
+This file is the authoritative working architecture. Do not silently turn open questions into decisions.
 
-## 2. Pipeline and inputs
+## 2. Pipeline and input sources
 
-### 2.1 SDR pipeline
+### 2.1 SDR stages
 
-**Decided:** Stages, in order:
+**Decided:** Stages in order:
 
-1. Signal acquisition
+1. Acquisition
 2. DC spike rejection
 3. Frequency translation
 4. FIR low-pass filtering and decimation
@@ -35,192 +35,199 @@ The repository specification, not a chat transcript, should be authoritative. Do
 11. Packet handling: length, payload, CRC
 12. ARC Pulse2 packet interpretation
 
-**Decided:** ARC interpretation receives packet payloads, not IQ or demodulated samples. Packet data can arrive through SDR decoding, an Si446x (potentially other packet receiver chips), or replayed packet observations. Hardware packet sources bypass unnecessary SDR stages.
+**Decided:** ARC interpretation accepts packet payloads, independently of acquisition. Inputs may originate from the SDR pipeline, Si446x or other packet receivers, or replayed packet observations. Hardware packet sources bypass SDR-specific processing.
 
-### 2.2 Acquisition sources
+### 2.2 IQ acquisition
 
-**Decided:** IQ acquisition supports:
+**Decided:** Sources include live SDR, a continuous IQ capture with manifest, and multiple IQ segments aligned by their original-clock start indices and superimposed into a logical stream. Segments ordinarily do not overlap.
 
-- Live SDR.
-- Continuous IQ capture file plus manifest.
-- Multiple IQ segments described by a manifest with original-clock start indices; align and superimpose segments to reconstruct a logical stream. Segment overlap is not expected in ordinary operation.
-
-**Decided:** Every IQ capture, sparse or continuous, requires an acquisition context:
+**Decided:** Every IQ capture, continuous or sparse, has mandatory acquisition context:
 
 - Tuned center frequency (`CenterFrequencyHz`).
-- Absolute acquisition start time (`StartTime`) corresponding to original sample index zero.
-- Original acquisition samples per second (`SampleRateHz`).
+- Absolute start time (`StartTime`) corresponding to original sample index zero.
+- Original sample rate (`SampleRateHz`).
 
-Sparse segments additionally identify their starting original sample indices. Frequency translation is processing provenance, distinct from the receiver's tuned center frequency. Nominal time of original sample `n` is `StartTime + n / SampleRateHz`.
+Sparse segments additionally have original-clock starting indices. Nominal time of original sample `n` is `StartTime + n / SampleRateHz`. Processing frequency translation is distinct from the tuned frequency.
 
-**Open implementation details:** Capture format and manifest schema, sample-format identification, non-integral segment alignment, handling rare overlapping segments or inconsistent manifests.
+**Open implementation details:** Manifest schema, sample format, handling rare overlap, inconsistent manifests, or non-integral segment alignment.
 
-## 3. Capture levels, sparse replay, and provenance
+## 3. Capture levels and sparse reconstruction
 
-### 3.1 Three capture levels
+### 3.1 Capture points
 
-**Decided:** Support these independently selectable persistence points:
+**Decided:** Support three main persistence levels:
 
-| Capture level | Purpose | What can be reprocessed |
+| Level | Use | Replay possibilities |
 |---|---|---|
-| Burst-selected **original IQ** | Save disk space while retaining broad RF/DSP flexibility | DC block, translation, FIR, decimation, demodulation, timing, framing, ARC interpretation |
-| **Post-decimation IQ** | Smaller intermediate checkpoint | Downstream demodulation, timing, framing, ARC interpretation; cannot recover filtered-out spectrum |
-| **Packet observations** | Very compact protocol investigation, including Si446x captures | ARC interpretation; cannot reconstruct missing RF evidence |
+| Burst-selected **original IQ** | Save disk while retaining broad RF/DSP flexibility | Revisit DC block, translation, FIR, decimation, demodulation, timing, framing, ARC interpretation |
+| **Post-decimation IQ** | Smaller DSP checkpoint | Revisit downstream stages; cannot recover filtered-out information |
+| **Packet observations** | Efficient ARC investigation, including Si446x | Reinterpret protocol, but cannot recover missing RF evidence |
 
-**Decided:** Capture **selection** and **capture stage** are different choices. A burst detector operating on processed IQ may select intervals while the saved data is the corresponding **original unprocessed IQ**. Saving post-decimation IQ is a separate choice with reduced upstream reprocessing freedom.
+**Decided:** Capture **selection** and **capture stage** are independent. A detector operating on processed IQ can select original unprocessed IQ intervals for storage. Alternatively, capture post-decimation samples. A replayable capture identifies its tap stage and prior processing parameters.
 
-**Decided:** A replayable capture identifies the stage at which its data was saved and the processing already applied, so replay resumes at the appropriate stage. Capture taps are a useful conceptual mechanism; their API remains open.
+### 3.2 Sparse replay and padding
 
-### 3.2 Sparse IQ reconstruction
+**Decided:** Reconstruct a logical original-clock IQ stream by placing retained segments at their recorded positions and representing missing intervals with synthetic **zeros**. This does not recreate discarded background noise. Previously excluded RF signals cannot be recovered; rerunning burst thresholds cannot faithfully reconstruct the original selection.
 
-**Decided:** Reconstruct sparse original IQ by placing retained segments at their recorded original-clock positions and synthesizing **zeros** in missing intervals for the chosen replay behavior. A logical sparse stream need not allocate a giant zero-filled file. This is a deliberately lossy reconstruction, **not** restoration of discarded background noise.
+**Decided:** A stage needing zero padding can construct a constant-zero `Frame<T>` of the required logical length and concatenate it with existing frames. No giant zero-filled allocation or special gap representation is required. The same mechanism represents gaps in sparse replay.
 
-**Decided:** On continuous replay of the reconstructed stream, stateful filters process the synthetic gaps and frequency-translation phase advances through their original-clock durations. Thus processing is deterministic but may differ from processing the discarded noise. Previously excluded RF activity cannot be recovered; revised burst thresholds cannot faithfully redo the original selection decision.
+**Decided:** During continuous replay, DSP state evolves through the synthetic zeros and frequency-translation phase advances through the elapsed original-clock interval. This is deterministic but need not match processing discarded background noise.
 
-**Decided:** Keep the **detected RF burst interval** distinct from the **retained capture interval**. Retained IQ may include configurable pre/post padding to support filter context and timing acquisition.
+**Decided:** Keep the detected RF burst interval distinct from the retained capture interval. Retained data may include configurable pre/post padding.
 
-**Decided:** A stage needing padding can construct a constant-zero `Frame<T>` with a logical length and original-clock start, then concatenate it with existing frames. The same mechanism represents missing intervals in sparse IQ replay. No physical zero-filled array is required, and no special gap storage type is mandated.
+**Open implementation details:** Padding amount/policy and efficient processing of extremely long synthetic gaps, without changing the decided semantics.
 
-**Open implementation details:** Configurable padding amount and efficient handling of extremely long synthetic gaps. These do **not** reopen the agreed zero-frame/concatenation semantics.
+## 4. Original-clock coordinates and dependencies
 
-## 4. Coordinates and time
+### 4.1 Coordinates and stride
 
-### 4.1 Common clock
-
-**Decided:** All SDR coordinates are expressed in the **original acquisition clock**, not renumbered at each processing stage. Use original-clock sample indices (intended C# representation: `long`) and a **rational original-sample stride** carried by each frame. The ambient acquisition context retains original sample rate, start time, and tuned frequency.
+**Decided:** All SDR sample coordinates refer to the **original acquisition clock**. Frame start indices are intended as `long`. Each frame carries a **rational original-sample stride**; ambient acquisition context supplies absolute start time, original sample rate, and tuned frequency.
 
 - Original IQ stride: 1.
-- DC rejection, translation, FIR, and demodulation retain input stride.
-- Decimation changes stride by the decimation factor.
-- Timing recovery changes the **nominal** stride to the symbol interval expressed in original sample periods.
+- DC rejection, translation, FIR, and demodulation retain stride.
+- Decimation changes stride by its factor.
+- Timing recovery changes **nominal** stride to the symbol interval expressed in original sample periods.
 
-**Decided:** `Frame<T>.StartSample` anchors the first value to the original acquisition clock. Timing recovery can interpolate at fractional positions internally; a bit-slicer output is `Frame<bool>` anchored to its first recovered bit. Individual bit timestamps are not required. Nominal stride does not claim every recovered sampling instant is exactly equally spaced.
+**Decided:** Timing recovery may interpolate at fractional positions internally. The bit slicer produces `Frame<bool>` anchored to the first recovered bit. Individual bit timestamps are not required. Nominal stride does not imply every actual recovered sampling instant is equally spaced.
 
-**Open implementation details:** Rational type and arithmetic, how fractional first-symbol positions are rounded or represented at the frame boundary, and how acquisition contexts are associated with sources/frames. These are details of an agreed model, not an invitation to replace original-clock coordinates.
+**Open implementation details:** Rational numeric representation, rounding or representing the first symbol's fractional position, and association of acquisition context with sources and frames.
 
-**Deferred:** A separate operator for statistics on actual inter-symbol sampling intervals, recovered bitrate (e.g. distinguishing 40 kbps from 39.6 kbps), drift, and timing variation. Not required for the refactor; avoid preventing it.
+**Deferred:** A future operator may analyze actual inter-symbol sampling intervals, recovered bitrate (such as 40 versus 39.6 kbps), drift, and timing variation. Do not implement as part of this refactor.
 
-### 4.2 FIR dependency range
+### 4.2 Input dependency interval
 
-**Decided:** The useful FIR concept is **which original samples influence an output**, not just group-delay compensation. A causal `N`-tap FIR output at input position `n` depends on `n-(N-1)` through `n` (for nonzero taps). Decimation changes output stride but preserves each selected output's FIR input dependency. Coordinates are not automatically shifted to compensate group delay.
+**Decided:** Every `Frame<T>` carries `FirstDependentSample` and `DependentSampleCount`, defining a conservative **bounding interval of original acquisition samples** needed for the frame. This does not imply each sample in that interval contributes to every output.
 
-**Decided:** Dependency information can guide burst padding and capture context; exact minimum end-to-end DSP input history is not a refactoring requirement.
+**Decided:** For a causal `N`-tap FIR, output at input index `n` depends on `n-(N-1)` through `n` (for nonzero taps). Decimation changes stride while preserving the dependency of each selected output. Do not shift output coordinates solely to compensate for FIR group delay.
 
-**Decided:** Every `Frame<T>` carries a conservative original-clock **dependency bounding interval**, expressed as `FirstDependentSample` and `DependentSampleCount`. It also carries its own rational `SampleStride`. The interval covers all original input samples that may influence the frame; it does not claim every sample influences every output value. FIR stages can calculate finite dependencies from their taps.
+**Decided:** Timing-recovery dependency begins at the **start of the processing burst** and extends through the last needed input. This includes preamble used for clock acquisition. Do not attempt to compute a mathematically minimal end-to-end processing interval in this refactor.
 
-**Decided:** For timing recovery, dependency begins at the start of the processing burst and extends through the last input sample needed for the frame. This includes preamble used for timing acquisition, regardless of whether the preamble is included in the decoded packet. A tighter dependency boundary based on a future lock-quality metric is **deferred**, not part of this refactor.
+**Deferred:** A future lock-quality metric might justify a tighter timing-recovery dependency interval.
 
-**Open implementation detail:** Precise propagation of dependency bounding intervals through composite and stateful stages; do not reopen the requirement that all frames expose this metadata.
+**Open implementation detail:** Propagating dependency bounding intervals through composite and stateful stages.
 
-### 4.3 Distinct intervals
+### 4.3 Distinct intervals and packet validity
 
 **Decided:** Distinguish:
 
 - **Detected burst:** Energy-detected RF activity.
-- **Retained capture:** Actual saved IQ interval, potentially with padding.
-- **Packet:** First sync bit through final CRC bit, **excluding preamble**.
-- **Processing interval:** Practical IQ context needed to decode the packet, approximated by the captured RF burst plus available padding. This is not claimed to be a mathematically minimal dependency interval.
+- **Retained capture:** Saved IQ interval, potentially padded.
+- **Packet:** First sync bit through the final CRC bit, excluding preamble.
+- **Processing interval:** Practical IQ context for decoding, approximated by the burst plus available padding, not a mathematically minimal dependency.
 
-**Decided:** The preamble is acquisition/warm-up context for timing recovery and may be incomplete or damaged. It is diagnostic, not part of the packet's identity or mandatory for packet acceptance.
+**Decided:** Preamble is synchronization/warm-up context and a diagnostic, not a mandatory packet-validity condition. Valid sync, plausible length, complete payload, and valid CRC suffice for packet acceptance even if no minimum preamble is detected.
 
-**Decided:** A recognized sync word, plausible length, complete payload, and valid CRC suffice to accept a packet **even without a detected minimum preamble**. Current `PacketFramer.DecodeFrameFromBits()` gates sync search on `FindPreambleEnd()`; remove that dependency in the refactor while preserving preamble diagnostics and useful failed candidates.
+**Existing limitation to change:** `PacketFramer.DecodeFrameFromBits()` currently gates sync search on `FindPreambleEnd()`. Remove mandatory preamble gating while preserving preamble diagnostics and useful failed candidates.
 
-**Open implementation details:** Half-open versus inclusive interval endpoints, and how to estimate packet end position from recovered symbols without mandatory per-bit timestamps. Non-SDR packet sources can use their own timestamps rather than invented SDR sample indices.
+**Open implementation details:** Inclusive/exclusive interval endpoints and packet end-time estimation without per-bit timestamps. Non-SDR sources may provide hardware/host timestamps rather than invented SDR sample indices.
 
-## 5. `Frame<T>` interchange
+## 5. `Frame<T>` data contract
 
-**Decided:** `Frame<T>` is conceptually **a time anchor plus a logical read-only sequence of `T`**. It does not promise that element `i` occurs at `StartSample + i`. Each frame carries its nominal rational original-clock stride where meaningful.
+**Decided:** A frame is a time anchor plus a logical read-only sequence of values. It need not represent uniformly spaced actual observations. Required metadata:
 
-**Decided:** Expected element types include IQ, `float`, and `bool` (including segmentation/timing decisions and bit-slicer output).
-
-**Decided:** A frame may contain raw data, be a logical window of another frame, concatenate multiple frames without mandatory copying, or represent a constant value (notably zero padding) over a logical length. All expose a common logical read-only sequence.
-
-**Decided:** Every frame carries `StartSample`, `Values`, `FirstDependentSample`, `DependentSampleCount`, and rational `SampleStride`. Dependency metadata is an original-clock bounding interval, not a guarantee that every original sample in the interval contributed to every output.
-
-**Decided:** Concrete `Frame<T>` subclasses are storage/implementation choices. A processing stage need not introduce its own frame subclass.
-
-**Decided:** Downstream consumers control upstream retention with **leases on minimum original-clock sample indices**, not frame identities. Each consumer obtains a lease from its upstream `FrameSource<T>`, advances its minimum required sample index monotonically, and disposes the lease when finished. A source may reclaim data earlier than the minimum index across all active leases. Multiple consumers therefore have independent retention positions. Advancing a lease must **not invalidate outstanding `Frame<T>` views**.
-
-**Open:** Mechanism ensuring backing storage survives outstanding views; interaction with pooled buffers; contiguous-span fast paths; composite indexing costs; rules for windowing/concatenating frames with gaps, overlaps, or different contexts; empty-frame behavior. Retention eligibility is distinct from physical buffer lifetime.
-
-**Proposed:** Logical read-only access should not imply that backing storage is physically immutable or independently owned. Keep storage lifetime explicit rather than silently relying on array reuse.
-
-## 6. Stateful processing and execution
-
-**Decided:** Each processing stage may derive from `FrameSource<TOutput>`, accept one or more upstream `FrameSource<TInput>` instances through its constructor, and produce `Frame<TOutput>`. The concrete output frame subtype is an implementation choice. The pipeline is composed by connecting sources; sequential pull-style reading is the current design direction.
-
-**Decided:** Frames are transport/data units; they are not inherently independent DSP computations. Processing must account for state across arbitrary frame boundaries. Each downstream stage can advance its upstream sample-index retention lease when its history requirements change.
-
-| Stage | Example retained state |
+| Field | Meaning |
 |---|---|
-| DC blocker | Previous input and filter output |
-| Frequency translator | Oscillator phase |
-| FIR/decimator | Filter history and decimation phase |
-| Burst detector | Smoothing/hysteresis/active burst |
-| Demodulator | Previous IQ sample |
-| Timing recovery | Loop state |
-| Preamble/sync | Partial matches |
-| Packet framer | Partial packet |
+| `StartSample` | Original-clock position of first value |
+| `Values` | Logical read-only sequence of `T` |
+| `SampleStride` | Rational nominal spacing in original sample periods |
+| `FirstDependentSample` | First original sample in dependency bounding interval |
+| `DependentSampleCount` | Number of original samples in that bounding interval |
 
-**Open:** Exact `FrameSource<T>` read signature, synchronous versus asynchronous execution, backpressure, cancellation, branching implementation, error reporting, end-of-stream, and lifecycle reset rules at genuine acquisition discontinuities. Distinguish a known synthetic sparse gap from an unknown device clock discontinuity.
+**Decided:** Element types include IQ, `float`, and `bool` (including burst/timing decisions and bit-slicer output).
 
-## 7. JSONL event model and replay
+**Decided:** Frames can be backed by raw data, windows into other frames, logical concatenation, or a constant value (especially zero) over a logical length. These need not copy/materialize data. Processing stages are **not** required to define unique `Frame<T>` subclasses; concrete representations are implementation choices.
 
-**Decided:** JSONL is both a **primary persistent event format** and a **source**. It contains events from different stages, not just decoded ARC packets. A run may start from live SDR, IQ replay, or selected stage events from JSONL, and writes a **new JSONL**. The input remains unchanged.
+**Open:** Rules for empty frames, gaps/overlaps in concatenation, differing contexts, efficient composite indexing and contiguous access, and backing-buffer ownership/lifetime.
 
-**Decided:** Replay selects events from a specific producing stage and resumes compatible downstream processing. Only event types containing sufficient data can serve as replay inputs; diagnostic-only events need not be replayable.
+## 6. Push pipeline, ownership, and retention
 
-**Decided:** Packet observations preserve payload bytes losslessly and are independent of source (SDR, Si446x, etc.). RF measurements such as RSSI, SNR, CFO, estimated bitrate, timing variation, and deviation are **optional** and depend on source capabilities. Missing RF measurements are not errors. A non-SDR packet can have an absolute or source-specific timestamp without an original SDR clock.
+### 6.1 Stage composition and delivery
 
-**Decided:** Separate raw packet observations from later ARC interpretations so improved protocol analysis can produce a new derived JSONL without rewriting evidence.
+**Decided:** Processing stages can derive from `FrameSource<TOutput>` and accept upstream `FrameSource<TInput>` instances through their constructors. Each produces `Frame<TOutput>` without requiring a unique output-frame subclass.
 
-**Proposed:** Carry source/capture provenance and correlations between observations and derived interpretations; treat JSONL as an observation stream rather than automatically serializing every IQ sample.
+**Decided (updated):** **Push-based delivery** is the pipeline execution model. Upstream stages notify/deliver frames to downstream consumers as they become available. The earlier sequential pull/read proposal is superseded. Stages maintain DSP state across arbitrary frame boundaries. Offline replay may adapt its input to the same push pipeline.
 
-**Open:** Concrete event schema, stage identifiers, schema versioning, timestamp fields, correlation IDs, emission versus event-time ordering, and how multiple related outputs reference their source events.
+**Open:** Exact push subscription/delivery API, synchronous versus asynchronous dispatch, downstream queues, fan-out, cancellation, completion, and error handling. Do not treat a callback on the SDR acquisition thread as an acceptable place for arbitrary blocking DSP work.
 
-## 8. Existing code and capability audit
+### 6.2 Retention leases
 
-**Existing (preliminary repository inventory, not a complete audit):**
+**Decided:** Downstream consumers hold upstream retention leases keyed to **minimum original-clock sample indices**, not frame identities. Each consumer advances its minimum retained index monotonically and disposes the lease when finished. Upstream data earlier than the minimum across all active leases becomes eligible for reclamation.
 
-| Component | Responsibility to review |
+**Decided:** Advancing a lease cannot invalidate an outstanding `Frame<T>` view. Retention eligibility and actual backing-buffer lifetime are distinct. Multiple downstream consumers have independent leases.
+
+**Open:** Whether delivered frames additionally require explicit ownership/leases, how shared windows/concatenations retain backing memory, pooling/reference counts, and when physical buffers may safely be reused. Push delivery does **not** itself settle memory ownership.
+
+### 6.3 Live SDR overflow
+
+**Decided:** Live SDR produces samples at its configured fixed rate and cannot be throttled by downstream backpressure without losing samples. Acquisition has a **configurable bounded capacity of `N` frames**.
+
+**Decided:** **Drop newest** on saturation. Preserve already queued/retained frames. When no frame slot is available, the SDR acquisition path **stops filling new application frames until a slot becomes available**. The SDR hardware/driver still produces samples; incoming samples during this interval are **discarded/drained**, not buffered indefinitely and not treated as a paused sample clock. Once a slot is available, acquisition resumes constructing frames at the current original-clock position.
+
+**Decided:** Report dropped-frame/sample counts and original-clock intervals; subsequent frames retain their true original-clock coordinates, so downstream stages see a discontinuity and do not silently treat them as adjacent. The mechanism for counting partial discarded intervals precisely is an implementation detail.
+
+**Decided:** If loss occurs too frequently, the operator should configure a lower sample rate.
+
+**Deferred:** Automatic/dynamic SDR sample-rate adaptation based on overflow is outside this refactor.
+
+**Open implementation details:** Exact slot ownership, how dropped intervals are surfaced to downstream stages, how stateful stages reset on genuine discontinuities, and how hardware/driver overruns are distinguished from intentional application-level drops.
+
+## 7. JSONL events and replay
+
+**Decided:** JSONL is both a **primary persistent event format** and a **source**. It contains events from different stages, not only decoded packets. A run may begin with live SDR, IQ replay, or selected stage events from JSONL and writes a **new JSONL**. The source remains unchanged.
+
+**Decided:** Replay selects events from one producing stage and resumes compatible downstream processing. Only events carrying sufficient input data are replayable; diagnostic-only events need not be.
+
+**Decided:** Packet observations preserve payload bytes losslessly and are independent of source (SDR, Si446x, etc.). RF diagnostics (RSSI, SNR, CFO, estimated bitrate, timing variation, deviation) are optional according to source capability. Missing fields are not errors. Hardware packet timestamps need not pretend to use the SDR original clock.
+
+**Decided:** Preserve original packet observations separately from derived ARC interpretations so protocol reinterpretation creates a new JSONL without rewriting evidence.
+
+**Proposed:** Include provenance linking derived observations to original sources/events, and avoid serializing every intermediate IQ sample as JSONL by default.
+
+**Open:** Concrete event schema, stage identifiers, schema versioning, timestamp fields, correlation IDs, event-time versus emission ordering, and replayable-event contracts.
+
+## 8. Existing code and audit
+
+**Existing, preliminary inventory (not a comprehensive audit):**
+
+| Component | Area to review |
 |---|---|
-| `DecoderPipeline.cs` | Decoder orchestration, DC block, translation, FIR/decimation, per-burst decode |
-| `GfskDemodulator.cs` | GFSK demodulation, CFO, Gardner timing recovery |
-| `BurstSegmenter.cs` | RSSI-based burst segmentation |
-| `PacketFramer.cs` | Preamble, sync, length, payload, CRC; preamble-gating limitation |
-| `ArcPulse2FrameInfo.cs` | ARC-specific interpretation |
-| `PacketModels.cs` | Packet and RF models |
-| `IqFileLoader.cs` | CU8/CF32 input |
+| `DecoderPipeline.cs` | Orchestration, DC block, translation, FIR/decimation, per-burst decode |
+| `GfskDemodulator.cs` | GFSK, CFO, Gardner timing recovery |
+| `BurstSegmenter.cs` | RSSI segmentation |
+| `PacketFramer.cs` | Preamble/sync/length/payload/CRC, preamble gating |
+| `ArcPulse2FrameInfo.cs` | ARC interpretation |
+| `PacketModels.cs` | Packet/RF data models |
+| `IqFileLoader.cs` | CU8/CF32 loading |
 | `Capture.cs`, `Cf32Buffer.cs`, `Cf32FileWriter.cs` | Capture and storage |
 | `LiveSurvey.cs`, `SampleProcessor.cs` | Live processing/survey |
 | `UsbDeviceReset.cs` | Device recovery |
-| `PacketSources/` | Alternative packet sources |
+| `PacketSources/` | Alternative packet inputs |
 
-**Decided:** Preserve existing functional capabilities and useful diagnostics unless explicitly superseded. Keep unknown/invalid observations available for protocol investigation. Do not assume the current decoder's packet-recognition limitations are requirements.
+**Decided:** Preserve useful existing functionality and diagnostics unless deliberately superseded; keep invalid/unknown observations available for investigation.
 
-**Open:** Complete method-by-method audit, existing test coverage, CLI and file-format compatibility, USB recovery integration, live survey behavior, and public API stability.
+**Open:** Full repository audit, tests/regression fixtures, command-line and file compatibility, live survey behavior, USB recovery integration, and public API stability.
 
 ## 9. Remaining decisions, prioritized
 
-The conceptual coordinate model, capture levels, sparse reconstruction, and JSONL-as-source model are **decided**. Do not keep relisting them as unresolved.
+The original-clock coordinate model, rational stride, frame dependency metadata, zero frames, three capture levels, sparse reconstruction, JSONL replay, **push delivery**, **sample-index retention leases**, and **drop-newest live SDR policy** are decided. Do not repeatedly list them as unresolved.
 
-1. **`Frame<T>` remaining invariants and ownership:** Backing lifetime after lease advancement, pooling, composite views, fast access, edge cases. Frame metadata, zero frames, and index-based leases are decided.
-2. **Stage contracts/lifecycle:** `FrameSource<T>` read API, reset/discontinuity behavior, execution. Stage composition and consumer retention leases are decided.
-3. **Capture/manifest contracts:** File schemas, stage provenance, padding configuration, and long-gap performance. Zero-gap frames and concatenation are decided.
-4. **JSONL contracts:** Replayable stage-event types, provenance, time and correlation schema.
-5. **Packet source contract:** Hardware framing/CRC metadata and timestamp provenance.
-6. **Coordinate implementation details:** Rational arithmetic, first-symbol rounding, interval endpoint convention, dependency propagation. Dependency metadata on every frame is decided.
-7. **Execution and compatibility:** Streaming/backpressure, audit, tests, migration sequence.
+1. **Push/ownership contracts:** Delivery and fan-out API, queue ownership, outstanding frame-view lifetime, backing-buffer reclamation.
+2. **Stateful stage lifecycle:** Discontinuities, reset, completion, errors, cancellation.
+3. **`Frame<T>` edge cases:** Window/concat invariants, gaps/overlaps, empty frames, composite performance.
+4. **Capture/manifest contracts:** Schemas, processing provenance, padding policy, long-gap efficiency.
+5. **JSONL contracts:** Replayable event schemas, source correlation and timestamps.
+6. **Coordinate implementation details:** Rational type, first-symbol rounding, interval endpoint convention, dependency propagation.
+7. **Migration and compatibility:** Audit, regression tests, phased implementation.
 
 ## 10. Working and migration process
 
-**Decided:** Work through design decisions before broad implementation. Keep this one authoritative architecture document updated. Do not create competing specifications.
+**Decided:** Maintain one authoritative architecture document. Work through decisions before broad implementation; do not create competing specifications.
 
-**Proposed implementation sequence:** Audit existing behavior and capture regression fixtures; introduce foundational data/context models; extract stages incrementally; add capture/replay and JSONL contracts; integrate hardware packet sources; migrate live survey and utilities; remove superseded paths only after parity tests.
+**Proposed sequence:** Audit existing behavior and establish capture-based regression fixtures; introduce foundational frames/context; extract stages incrementally; implement push delivery/ownership and capture/replay; add JSONL contracts and hardware packet sources; migrate live survey/utilities; remove superseded paths after parity testing.
 
-**Instructions to coding agents:** Implement **Decided** requirements; do not silently settle **Open** questions; label **Proposed** alternatives as such; leave **Deferred** enhancements out of scope. Preserve observable behavior unless a deliberate change (such as removing mandatory preamble gating) is specified. Prefer small, reviewable, tested changes.
+**Instructions for coding agents:** Treat **Decided** as requirements, **Open** as questions to surface, **Proposed** as nonbinding, and **Deferred** as out of scope. Do not silently reintroduce pull scheduling, mandatory preamble gating, or unbounded SDR buffering. Prefer small, reviewable changes with tests.
 
 ## Sources
 
 - Repository: https://github.com/aseanwatson/SDRDSP
-- Preliminary code review: `SDRDSP/DecoderPipeline.cs` and `SDRDSP/PacketFramer.cs` on `master` (repository state inspected during architecture discussion).
+- Preliminary review: `SDRDSP/DecoderPipeline.cs` and `SDRDSP/PacketFramer.cs` on `master` during architecture discussion.
