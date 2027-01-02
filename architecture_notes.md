@@ -16,6 +16,18 @@ Refactor SDRDSP into reusable acquisition, DSP, packet-framing, and protocol-ana
 
 This file is the authoritative working architecture. Do not silently turn open questions into decisions.
 
+### Governing principle: architectural flexibility is not implementation scope
+
+**Decided:** **Just because the architecture supports something elegantly does not mean it must be implemented.** Acknowledge the flexibility a design buys, but exercise an option only when an explicit current requirement calls for it. Architectural extensibility is not an implementation backlog.
+
+Classify capabilities separately:
+
+- **Required now:** Necessary to deliver the agreed refactoring and preserve required behavior.
+- **Supported by design:** A natural future extension; no implementation work is implied.
+- **Deferred:** Explicitly out of scope for this refactoring.
+
+Do not build generic operators, generalized frameworks, alternative algorithms, or additional integrations simply because they fit the abstraction. Implement the smallest concrete mechanism that serves an actual pipeline requirement, while avoiding gratuitous barriers to later extensions. Coding agents must not treat examples of possible operators as a to-do list.
+
 ## 2. Pipeline and input sources
 
 ### 2.1 SDR stages
@@ -49,7 +61,9 @@ This file is the authoritative working architecture. Do not silently turn open q
 
 Sparse segments additionally have original-clock starting indices. Nominal time of original sample `n` is `StartTime + n / SampleRateHz`. Processing frequency translation is distinct from the tuned frequency.
 
-**Open implementation details:** Manifest schema, sample format, handling rare overlap, inconsistent manifests, or non-integral segment alignment.
+**Decided:** The capture manifest and JSONL event stream share one model: a **preamble record** describes acquisition context, the pipeline stages and their configurations, and stage identifiers. Subsequent records are **stage-emitted events**. When a stage persists frame data, its event references a binary attachment (`cf32`, `f32`, etc.) and carries complete `Frame<T>` metadata: start index, count, rational stride, and dependency interval. The binary attachment holds sample values rather than repeating them in JSON. Replay selects a producing stage and reads its frame events/attachments or packet events as appropriate.
+
+**Open implementation details:** Exact JSONL schema/version, binary layout (endianness and IQ ordering), file references, multi-frame attachments, incomplete writes, handling rare overlap, inconsistent manifests, or non-integral segment alignment. Do not restrict the format to only current CU8/CF32 input formats; implement only formats needed by actual stages.
 
 ## 3. Capture levels and sparse reconstruction
 
@@ -98,7 +112,9 @@ Sparse segments additionally have original-clock starting indices. Nominal time 
 
 **Decided:** Every `Frame<T>` carries `FirstDependentSample` and `DependentSampleCount`, defining a conservative **bounding interval of original acquisition samples** needed for the frame. This does not imply each sample in that interval contributes to every output.
 
-**Decided:** For a causal `N`-tap FIR, output at input index `n` depends on `n-(N-1)` through `n` (for nonzero taps). Decimation changes stride while preserving the dependency of each selected output. Do not shift output coordinates solely to compensate for FIR group delay.
+**Decided (supersedes causal labeling):** For a **symmetric odd-length FIR**, output coordinates are **centered** on the input dependency window. A streaming implementation can compute causally once enough future input has arrived, but labels the output at the center of the contributing samples. For `N=2r+1` taps, an output at original-clock position `n` depends on `[n-r, n+r+1)` in original-clock half-open coordinates. For 101 taps and an output frame covering `[t,t+l)` at unit stride, its dependency bounding interval is `[t-50,t+l+50)`, containing `l+100` input samples. Decimation changes output stride but preserves each selected output's centered dependency. The FIR processing latency is distinct from the logical output coordinate.
+
+**Decided:** Use **odd FIR tap counts** for this refactoring to avoid half-sample centers. Even-length FIR coordinate semantics are not required now.
 
 **Decided:** Timing-recovery dependency begins at the **start of the processing burst** and extends through the last needed input. This includes preamble used for clock acquisition. Do not attempt to compute a mathematically minimal end-to-end processing interval in this refactor.
 
@@ -119,7 +135,7 @@ Sparse segments additionally have original-clock starting indices. Nominal time 
 
 **Existing limitation to change:** `PacketFramer.DecodeFrameFromBits()` currently gates sync search on `FindPreambleEnd()`. Remove mandatory preamble gating while preserving preamble diagnostics and useful failed candidates.
 
-**Open implementation details:** Inclusive/exclusive interval endpoints and packet end-time estimation without per-bit timestamps. Non-SDR sources may provide hardware/host timestamps rather than invented SDR sample indices.
+**Decided:** Sample and interval ranges use half-open notation `[start,end)` with end excluded. **Open implementation detail:** Packet end-time estimation without per-bit timestamps. Non-SDR sources may provide hardware/host timestamps rather than invented SDR sample indices.
 
 ## 5. `Frame<T>` data contract
 
@@ -137,13 +153,15 @@ Sparse segments additionally have original-clock starting indices. Nominal time 
 
 **Decided:** Frames can be backed by raw data, windows into other frames, logical concatenation, or a constant value (especially zero) over a logical length. These need not copy/materialize data. Processing stages are **not** required to define unique `Frame<T>` subclasses; concrete representations are implementation choices.
 
-**Open:** Rules for empty frames, gaps/overlaps in concatenation, differing contexts, efficient composite indexing and contiguous access, and backing-buffer ownership/lifetime.
+**Decided:** `Concat` requires **exact coordinate adjacency** between its constituent frames at their applicable stride. Explicit constant-zero frames fill gaps; overlapping or misaligned frames are rejected rather than silently merged. This is a coordinate-continuity invariant, not a requirement to materialize data.
+
+**Open:** Empty-frame behavior, differing-context validation, efficient composite indexing and contiguous access, and backing-buffer ownership/lifetime.
 
 ## 6. Frame operators and allocation policy
 
 ### 6.1 Explicit logical operators
 
-**Decided direction:** Provide a small, reusable layer of low-level frame operations. Prefer explicit logical views and explicit materialization to implicit copying. These are independent of radio-specific DSP algorithms.
+**Decided direction:** Prefer explicit logical views and explicit materialization to implicit copying. A small reusable layer of low-level frame operations is an architectural option, not a mandate to implement a full operator library. Implement only operators needed by actual pipeline stages.
 
 | Candidate operator | Meaning | Expected copying |
 |---|---|---|
@@ -157,9 +175,9 @@ Sparse segments additionally have original-clock starting indices. Nominal time 
 
 ### 6.2 Stream-level operators
 
-**Decided direction:** Keep frame-view operations separate from streaming state and retention operations on `FrameSource<T>`.
+**Decided direction:** Keep frame-view operations conceptually separate from streaming state and retention operations on `FrameSource<T>`. This separation does not require a general-purpose stream-operator framework.
 
-**Proposed candidate operators:** `CircularBuffer(capacity)`, `Retain`, `FanOut`, and `Queue`.
+**Supported by design, not required:** Potential operators include `CircularBuffer(capacity)`, `Retain`, `FanOut`, and `Queue`. Implement only when a concrete stage needs them.
 
 An explicit circular-buffer operator can maintain bounded history across pushed frames and expose logical windows crossing frame boundaries. It may copy incoming samples into reusable storage, but must not overwrite data still referenced by outstanding views. It should coordinate upstream retention leases using original-clock sample indices.
 
@@ -247,10 +265,10 @@ The original-clock coordinate model, rational stride, frame dependency metadata,
 
 1. **Frame operators and push/ownership contracts:** Explicit window/concat/materialization API, circular-buffer lifetime, delivery and fan-out API, queue ownership, outstanding frame-view lifetime, backing-buffer reclamation.
 2. **Stateful stage lifecycle:** Discontinuities, reset, completion, errors, cancellation.
-3. **`Frame<T>` edge cases:** Window/concat invariants, gaps/overlaps, empty frames, composite performance.
-4. **Capture/manifest contracts:** Schemas, processing provenance, padding policy, long-gap efficiency.
+3. **`Frame<T>` edge cases:** Empty frames, context compatibility, composite performance; strict adjacency and explicit zero padding are decided.
+4. **Capture/manifest contracts:** Precise JSONL/binary serialization, validation, padding policy, long-gap efficiency. Preamble + stage events + frame attachments are decided.
 5. **JSONL contracts:** Replayable event schemas, source correlation and timestamps.
-6. **Coordinate implementation details:** Rational type, first-symbol rounding, interval endpoint convention, dependency propagation.
+6. **Coordinate implementation details:** Rational type, first-symbol rounding, centered dependency propagation. Half-open endpoints and odd-tap centered FIR are decided.
 7. **Migration and compatibility:** Audit, regression tests, phased implementation.
 
 ## 11. Working and migration process
@@ -259,7 +277,7 @@ The original-clock coordinate model, rational stride, frame dependency metadata,
 
 **Proposed sequence:** Audit existing behavior and establish capture-based regression fixtures; introduce foundational frames/context and explicit frame operators; extract stages incrementally; implement push delivery/ownership and capture/replay; add JSONL contracts and hardware packet sources; migrate live survey/utilities; remove superseded paths after parity testing.
 
-**Instructions for coding agents:** Treat **Decided** as requirements, **Open** as questions to surface, **Proposed** as nonbinding, and **Deferred** as out of scope. Do not silently reintroduce pull scheduling, mandatory preamble gating, or unbounded SDR buffering. Prefer small, reviewable changes with tests.
+**Instructions for coding agents:** Treat **Decided** as agreed behavior, but distinguish **Required now** from **Supported by design**; the latter is not an implementation task. Treat **Open** as questions to surface, **Proposed** as nonbinding, and **Deferred** as out of scope. Do not silently reintroduce pull scheduling, mandatory preamble gating, or unbounded SDR buffering. Prefer small, reviewable changes with tests.
 
 ## Sources
 
