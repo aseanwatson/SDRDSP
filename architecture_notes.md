@@ -145,9 +145,14 @@ Sparse segments additionally have original-clock starting indices. Nominal time 
 |---|---|
 | `StartSample` | Original-clock position of first value |
 | `Values` | Logical read-only sequence of `T` |
+| `Length` | `ushort` element count, from 0 through 65,535 |
 | `SampleStride` | Rational nominal spacing in original sample periods |
 | `FirstDependentSample` | First original sample in dependency bounding interval |
 | `DependentSampleCount` | Number of original samples in that bounding interval |
+
+**Decided:** Every `Frame<T>` has at most **65,535 elements**. `Length` is a `ushort` and counts logical values, not original-clock samples. This limit applies equally to raw, windowed, concatenated, constant, and computed frames. Any operation producing more than 65,535 elements must split its output into multiple frames; no larger composite-frame exception exists. Frame boundaries do not alter signal semantics.
+
+**Decided:** Express frame extents as **start + length**, not stored start/end pairs. The nominal exclusive end coordinate is `StartSample + Length * SampleStride` (rational original-clock units). `FirstDependentSample` and `DependentSampleCount` remain `long`, because the original-sample dependency interval may exceed the frame's element count. For half-open dependency ranges, the exclusive end is `FirstDependentSample + DependentSampleCount`.
 
 **Decided:** Element types include IQ, `float`, and `bool` (including burst/timing decisions and bit-slicer output).
 
@@ -265,7 +270,7 @@ The original-clock coordinate model, rational stride, frame dependency metadata,
 
 1. **Frame operators and push/ownership contracts:** Explicit window/concat/materialization API, circular-buffer lifetime, delivery and fan-out API, queue ownership, outstanding frame-view lifetime, backing-buffer reclamation.
 2. **Stateful stage lifecycle:** Discontinuities, reset, completion, errors, cancellation.
-3. **`Frame<T>` edge cases:** Empty frames, context compatibility, composite performance; strict adjacency and explicit zero padding are decided.
+3. **`Frame<T>` edge cases:** Empty-frame behavior, context compatibility, composite performance; strict adjacency, explicit zero padding, and the 65,535-element limit with splitting are decided.
 4. **Capture/manifest contracts:** Precise JSONL/binary serialization, validation, padding policy, long-gap efficiency. Preamble + stage events + frame attachments are decided.
 5. **JSONL contracts:** Replayable event schemas, source correlation and timestamps.
 6. **Coordinate implementation details:** Rational type, first-symbol rounding, centered dependency propagation. Half-open endpoints and odd-tap centered FIR are decided.
